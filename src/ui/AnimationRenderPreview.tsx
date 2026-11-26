@@ -327,6 +327,7 @@ export function AnimationRenderPreview({
         </fieldset>
         <AnimationExportPanel
           state={s}
+          project={project}
           name={project.name}
           onAspect={setAspect}
           onPreview={presentFrame}

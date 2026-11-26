@@ -6,6 +6,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "render:gpu": "node tools/render-bridge/server.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "cloud:setup": "node --experimental-strip-types scripts/setup-supabase.ts",

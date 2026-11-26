@@ -29,7 +29,7 @@ export const animationResolutions = [
   { name: 'QHD', width: 2560, height: 1440 },
   { name: '4K UHD', width: 3840, height: 2160 },
 ] as const;
-export type AnimationRenderEngine = 'trace' | 'pbr';
+export type AnimationRenderEngine = 'gpu' | 'trace' | 'pbr';
 export type AnimationRenderSettings = {
   engine?: AnimationRenderEngine;
   width: number;
@@ -145,7 +145,7 @@ export function animationRenderPlan(settings: AnimationRenderSettings, duration:
     duration > 3600
   )
     throw new Error('Valitse klipin sisällä oleva aikaväli.');
-  if (settings.engine !== undefined && !['trace', 'pbr'].includes(settings.engine))
+  if (settings.engine !== undefined && !['gpu', 'trace', 'pbr'].includes(settings.engine))
     throw new Error('Tuntematon renderöintitapa.');
   if (!Number.isInteger(samples) || samples < 1 || samples > 65536)
     throw new Error('Näytemäärän tulee olla 1–65536.');

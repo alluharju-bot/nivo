@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Project } from '../model/project';
 import type { AnimationWorkspaceState } from './AnimationWorkspace';
 import type { RenderSnapshot, SnapshotMode } from '../render/snapshot';
 import {
@@ -25,24 +26,29 @@ import {
 } from '../render/traceJob';
 import { renderRasterFrames } from '../render/rasterJob';
 import { prepareWithin } from '../render/tracePreparation';
+import { createEtaTracker, formatDuration, frameSampleWeights } from '../render/eta';
+import {
+  detectLocalGpuBridge,
+  runLocalGpuRender,
+  type LocalBridgeHealth,
+} from '../render/localBridge';
 import { downloadFile, safeFilename } from '../storage/projects';
 
-const qualityPresets = [
-  {
-    name: 'Turbo-animaatio',
-    samples: 64,
-    motionSamples: 16,
-    bounces: 4,
-    renderScale: 0.75,
-    filterGlossy: 0.5,
-  },
+const gpuQualityPresets = [
+  { name: 'Esikatselu (GPU)', samples: 32, bounces: 6 },
+  { name: 'Asiakaslaatu · nopea', samples: 64, bounces: 8 },
+  { name: 'Asiakaslaatu · tarkka', samples: 128, bounces: 8 },
+  { name: 'Huippulaatu', samples: 256, bounces: 12 },
+] as const;
+
+const traceQualityPresets = [
   {
     name: 'Nopea animaatio',
     samples: 64,
-    motionSamples: 32,
+    motionSamples: 64,
     bounces: 4,
     renderScale: 1,
-    filterGlossy: 0.35,
+    filterGlossy: 0.25,
   },
   {
     name: 'Tasapainoinen',
@@ -60,6 +66,14 @@ const qualityPresets = [
     renderScale: 1,
     filterGlossy: 0,
   },
+  {
+    name: 'Turbo (luonnos)',
+    samples: 64,
+    motionSamples: 16,
+    bounces: 4,
+    renderScale: 0.75,
+    filterGlossy: 0.5,
+  },
 ] as const;
 
 const renderScales = [
@@ -70,6 +84,7 @@ const renderScales = [
 
 export function AnimationExportPanel({
   state: s,
+  project,
   name,
   capture,
   onBusy,
@@ -77,21 +92,23 @@ export function AnimationExportPanel({
   onPreview,
 }: {
   state: AnimationWorkspaceState;
+  project: Project;
   name: string;
   capture: (mode?: SnapshotMode) => Promise<RenderSnapshot>;
   onBusy: (busy: boolean) => void;
   onAspect: (aspect: number) => void;
   onPreview: (canvas: HTMLCanvasElement, preview: RenderFramePreview & { time: number }) => void;
 }) {
+  const [bridge, setBridge] = useState<LocalBridgeHealth>();
   const [engine, setEngine] = useState<AnimationRenderEngine>('trace');
   const [resolution, setResolution] = useState(1),
     [fps, setFPS] = useState(30);
   const [samples, setSamples] = useState(64),
-    [motionSamples, setMotionSamples] = useState(16),
+    [motionSamples, setMotionSamples] = useState(64),
     [denoise, setDenoise] = useState(true);
   const [bounces, setBounces] = useState(4);
-  const [renderScale, setRenderScale] = useState(0.75);
-  const [filterGlossy, setFilterGlossy] = useState(0.5);
+  const [renderScale, setRenderScale] = useState(1);
+  const [filterGlossy, setFilterGlossy] = useState(0.25);
   const [supersample, setSupersample] = useState<1 | 1.5 | 2>(1);
   const [temporal, setTemporal] = useState(true);
   const [start, setStart] = useState(0),
@@ -100,25 +117,41 @@ export function AnimationExportPanel({
   const [running, setRunning] = useState(false),
     [message, setMessage] = useState('');
   const [progress, setProgress] = useState<RenderJobProgress>();
-  const [completed, setCompleted] = useState(0),
-    [average, setAverage] = useState(0);
+  const [gpuDiagnostics, setGpuDiagnostics] = useState<Record<string, unknown>>();
+  const [completed, setCompleted] = useState(0);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>();
   const [total, setTotal] = useState(0),
     [elapsed, setElapsed] = useState(0),
     [finalizing, setFinalizing] = useState(false);
   const started = useRef(0);
   const controller = useRef<AbortController | undefined>(undefined);
   const mounted = useRef(true);
+  const userPickedEngine = useRef(false);
   const canPickDirectory =
     typeof window !== 'undefined' && 'showDirectoryPicker' in (window as unknown as object);
   const keys = s.clip?.camera?.keys ?? [];
 
+  const checkBridge = async (autoSelect = false) => {
+    const info = await detectLocalGpuBridge();
+    if (!mounted.current) return;
+    setBridge(info);
+    if (autoSelect && info?.ok && !userPickedEngine.current) {
+      setEngine('gpu');
+      setSamples(64);
+      setBounces(8);
+      setDenoise(true);
+    }
+  };
+
   useEffect(() => {
     mounted.current = true;
+    void checkBridge(true);
     return () => {
       mounted.current = false;
       controller.current?.abort();
     };
   }, []);
+
   useEffect(() => {
     if (!running) return;
     const timer = window.setInterval(
@@ -189,8 +222,9 @@ export function AnimationExportPanel({
     setRunning(true);
     setMessage('Valitaan tallennuspaikkaa');
     setCompleted(0);
-    setAverage(0);
+    setRemainingSeconds(undefined);
     setProgress(undefined);
+    setGpuDiagnostics(undefined);
     setElapsed(0);
     setFinalizing(false);
     setTotal(test ? 1 : Math.max(0, Math.ceil((end - start) * fps)));
@@ -213,7 +247,8 @@ export function AnimationExportPanel({
         supersample,
       };
       const plan = animationRenderPlan(settings, s.clip.duration);
-      setTotal(test ? 1 : plan.frames);
+      const totalFrames = test ? 1 : plan.frames;
+      setTotal(totalFrames);
       if (s.dirty)
         throw new Error(
           'Tallenna objektien keskeneräiset asentomuutokset avainruuduksi ennen renderöintiä.',
@@ -222,6 +257,75 @@ export function AnimationExportPanel({
       const data = structuredClone(s.data),
         clip = structuredClone(s.clip);
       if (!clip.camera?.keys.length) throw new Error('Lisää kamerareitille vähintään yksi scene.');
+      const testTime = s.currentTime();
+
+      if (engine === 'gpu') {
+        const liveBridge = await detectLocalGpuBridge();
+        if (mounted.current) setBridge(liveBridge);
+        if (!liveBridge?.ok)
+          throw new Error(
+            'Paikallinen GPU-kiihdytin ei ole käynnissä. Käynnistä se komennolla: npm run render:gpu',
+          );
+        const result = await runLocalGpuRender(
+          project,
+          s.meshes,
+          data,
+          clip,
+          settings,
+          plan,
+          format,
+          safeFilename(name),
+          abort.signal,
+          (p) => {
+            if (!mounted.current) return;
+            const doneFrames = p.frame ?? 0;
+            setCompleted(doneFrames);
+            setFinalizing(p.stage === 'encoding');
+            setMessage(p.message || '');
+            if (typeof p.remainingSeconds === 'number' && Number.isFinite(p.remainingSeconds)) {
+              setRemainingSeconds(p.remainingSeconds);
+            }
+            setProgress({
+              phase:
+                p.stage === 'preparing'
+                  ? 'preparing'
+                  : p.stage === 'encoding' || p.stage === 'done'
+                    ? 'saving'
+                    : 'rendering',
+              samples: p.stage === 'done' ? settings.samples : 0,
+              target: settings.samples,
+              elapsed: p.elapsedSeconds ?? (performance.now() - started.current) / 1000,
+              width: settings.width,
+              height: settings.height,
+              frame: Math.min(totalFrames - 1, doneFrames),
+              frames: totalFrames,
+              detail: p.message,
+            });
+          },
+          (canvas, frameIndex) =>
+            onPreview(canvas, {
+              frame: frameIndex,
+              samples: settings.samples,
+              complete: true,
+              time: test ? testTime : plan.time(frameIndex),
+            }),
+          test ? testTime : undefined,
+        );
+        abort.signal.throwIfAborted();
+        downloadFile(result.blob, result.filename, result.mime);
+        if (mounted.current) {
+          setCompleted(totalFrames);
+          setRemainingSeconds(0);
+          if (result.diagnostics) setGpuDiagnostics(result.diagnostics);
+          setMessage(
+            test
+              ? 'GPU-testruutu renderöity ja ladattu.'
+              : 'Animaatio renderöity paikallisella GPU:lla ja ladattu.',
+          );
+        }
+        return;
+      }
+
       const classification = test ? undefined : classifyAnimationFrames(data, clip, plan);
       let skipFrames: Set<number> | undefined;
       if (!test) {
@@ -273,10 +377,19 @@ export function AnimationExportPanel({
       );
       owned.aspect = settings.width / settings.height;
       snapshot = owned;
-      const testTime = s.currentTime();
-      let previous = performance.now(),
-        measured = 0,
-        measuredFrames = 0;
+
+      const weights = frameSampleWeights(
+        classification?.kinds,
+        totalFrames,
+        engine === 'pbr' ? 1 : samples,
+        engine === 'pbr' ? 1 : motionSamples,
+        skipFrames,
+      );
+      const eta = createEtaTracker({ frameWeights: weights });
+      let frameBegin = performance.now();
+      let computedCount = 0;
+      let savedCount = skipFrames?.size ?? 0;
+
       const saveCallback = async (canvas: HTMLCanvasElement, index: number) => {
         abort.signal.throwIfAborted();
         if (test)
@@ -287,13 +400,17 @@ export function AnimationExportPanel({
           );
         else await output!.add(canvas, index);
         const now = performance.now();
-        // Exclude the first rendered frame's startup from the per-frame estimate.
-        if (measuredFrames > 0) measured += (now - previous) / 1000;
-        measuredFrames++;
-        previous = now;
+        const isReused = classification?.kinds[index] === 'reused';
+        if (!isReused) {
+          eta.record(index, (now - frameBegin) / 1000, computedCount > 0);
+          computedCount++;
+        }
+        frameBegin = now;
+        savedCount++;
         if (mounted.current) {
-          setCompleted((prev) => Math.max(prev + 1, (skipFrames?.size ?? 0) + measuredFrames));
-          if (measuredFrames > 1) setAverage(measured / (measuredFrames - 1));
+          setCompleted(savedCount);
+          const rem = eta.remaining(savedCount, index + 1, 0);
+          if (rem !== undefined) setRemainingSeconds(rem);
         }
       };
       const poseCallback = (index: number) =>
@@ -301,9 +418,12 @@ export function AnimationExportPanel({
       const previewCallback = (canvas: HTMLCanvasElement, preview: RenderFramePreview) =>
         onPreview(canvas, { ...preview, time: test ? testTime : plan.time(preview.frame) });
       const progressCallback = (p: RenderJobProgress) => {
-        if (mounted.current) {
-          setProgress(p);
-          setMessage('');
+        if (!mounted.current) return;
+        setProgress(p);
+        setMessage('');
+        if (eta.hasEstimate && p.frame !== undefined) {
+          const rem = eta.remaining(savedCount, p.frame, p.samples);
+          if (rem !== undefined) setRemainingSeconds(rem);
         }
       };
 
@@ -318,7 +438,7 @@ export function AnimationExportPanel({
           },
           abort.signal,
           progressCallback,
-          test ? 1 : plan.frames,
+          totalFrames,
           poseCallback,
           saveCallback,
           previewCallback,
@@ -340,7 +460,7 @@ export function AnimationExportPanel({
           },
           abort.signal,
           progressCallback,
-          test ? 1 : plan.frames,
+          totalFrames,
           poseCallback,
           saveCallback,
           previewCallback,
@@ -355,19 +475,21 @@ export function AnimationExportPanel({
       await output?.finish();
       output = undefined;
       abort.signal.throwIfAborted();
-      if (mounted.current)
+      if (mounted.current) {
+        setRemainingSeconds(0);
         setMessage(
           test
             ? 'Testruutu tallennettu valitulla resoluutiolla ja laadulla.'
             : 'Animaatio renderöity ja tallennettu.',
         );
+      }
     } catch (e) {
       await output?.cancel().catch(() => {});
       if (mounted.current)
         setMessage(
           abort.signal.aborted || (e as Error).name === 'AbortError'
             ? format === 'png'
-              ? 'Renderöinti keskeytetty. PNG-kuvasarjan valmiit ruudut säilyvät ja työtä voi jatkaa.'
+              ? 'Renderöinti keskeytetty. PNG-kuvasarjan valmiit ruudut säilyvät.'
               : 'Renderöinti keskeytetty. Keskeneräinen MP4 ei ole valmis video.'
             : (e as Error).message,
         );
@@ -383,10 +505,11 @@ export function AnimationExportPanel({
     }
   };
   const position = animationRenderPosition(completed, total, progress);
-  const duration = (seconds: number) =>
-    `${Math.floor(seconds / 60)} min ${Math.floor(seconds % 60)} s`;
-  const activePreset = denoise
-    ? qualityPresets.findIndex(
+  const activeGpuPreset = denoise
+    ? gpuQualityPresets.findIndex((p) => p.samples === samples && p.bounces === bounces)
+    : -1;
+  const activeTracePreset = denoise
+    ? traceQualityPresets.findIndex(
         (p) =>
           p.samples === samples &&
           p.motionSamples === motionSamples &&
@@ -398,27 +521,68 @@ export function AnimationExportPanel({
   return (
     <>
       <details className="animation-export-panel">
-        <summary>Renderöi animaatio · HD–4K</summary>
+        <summary>
+          Renderöi animaatio · HD–4K
+          {bridge?.ok ? ` · GPU valmis (${bridge.backend})` : ''}
+        </summary>
         <fieldset disabled={running} hidden={running} className="animation-export-settings">
           <label>
             Renderöintitapa
             <select
               aria-label="Animaation renderöintitapa"
               value={engine}
-              onChange={(e) => setEngine(e.target.value as AnimationRenderEngine)}
+              onChange={(e) => {
+                const next = e.target.value as AnimationRenderEngine;
+                userPickedEngine.current = true;
+                setEngine(next);
+                if (next === 'gpu') {
+                  setSamples(64);
+                  setBounces(8);
+                  setDenoise(true);
+                  void checkBridge(false);
+                }
+              }}
             >
-              <option value="trace">Säteenseuranta · fotorealistinen</option>
-              <option value="pbr">Nopea PBR · sekunteja</option>
+              <option value="gpu">
+                {bridge?.ok
+                  ? `Paikallinen GPU · ${bridge.backend} (suositus)`
+                  : 'Paikallinen GPU-kiihdytin (ei käynnissä)'}
+              </option>
+              <option value="trace">Säteenseuranta · selain (WebGL)</option>
+              <option value="pbr">Nopea PBR · selain (luonnos)</option>
             </select>
           </label>
-          {engine === 'trace' ? (
+          {engine === 'gpu' ? (
+            <label>
+              Laatu (GPU)
+              <select
+                aria-label="Animaation laatu"
+                value={activeGpuPreset}
+                onChange={(e) => {
+                  const preset = gpuQualityPresets[Number(e.target.value)];
+                  if (preset) {
+                    setSamples(preset.samples);
+                    setBounces(preset.bounces);
+                    setDenoise(true);
+                  }
+                }}
+              >
+                {gpuQualityPresets.map((p, i) => (
+                  <option key={p.name} value={i}>
+                    {p.name} · {p.samples} näytettä
+                  </option>
+                ))}
+                <option value={-1}>Omat asetukset</option>
+              </select>
+            </label>
+          ) : engine === 'trace' ? (
             <label>
               Laatu
               <select
                 aria-label="Animaation laatu"
-                value={activePreset}
+                value={activeTracePreset}
                 onChange={(e) => {
-                  const preset = qualityPresets[Number(e.target.value)];
+                  const preset = traceQualityPresets[Number(e.target.value)];
                   if (preset) {
                     setSamples(preset.samples);
                     setMotionSamples(preset.motionSamples);
@@ -430,7 +594,7 @@ export function AnimationExportPanel({
                   }
                 }}
               >
-                {qualityPresets.map((p, i) => (
+                {traceQualityPresets.map((p, i) => (
                   <option key={p.name} value={i}>
                     {p.name} ·{' '}
                     {p.motionSamples !== p.samples
@@ -558,10 +722,10 @@ export function AnimationExportPanel({
               </select>
             </label>
           )}
-          {engine === 'trace' && (
+          {(engine === 'gpu' || engine === 'trace') && (
             <>
               <label>
-                Näytteet (pysähdys)
+                {engine === 'trace' ? 'Näytteet (pysähdys)' : 'Näytteitä / ruutu'}
                 <input
                   aria-label="Animaation näytemäärä"
                   type="number"
@@ -572,33 +736,37 @@ export function AnimationExportPanel({
                   onChange={(e) => setSamples(Number(e.target.value))}
                 />
               </label>
-              <label title="Liikkuvat ruudut käyttävät tätä näytemäärää; pysähdysruudut lasketaan täydellä näytemäärällä, koska ne toistuvat useita kertoja.">
-                Näytteet (liike)
-                <input
-                  aria-label="Animaation liikkeen näytemäärä"
-                  type="number"
-                  min={1}
-                  max={65536}
-                  step={1}
-                  value={motionSamples}
-                  onChange={(e) => setMotionSamples(Number(e.target.value))}
-                />
-              </label>
-              <label title="Laskee säteenseurannan valaistuksen alemmalla tarkkuudella ja palauttaa puunsyyt sekä reunat täysresoluutioisista ohjauskuvista.">
-                Valaistuksen tarkkuus
-                <select
-                  aria-label="Valaistuksen tarkkuus"
-                  value={renderScale}
-                  disabled={!denoise}
-                  onChange={(e) => setRenderScale(Number(e.target.value))}
-                >
-                  {renderScales.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {engine === 'trace' && (
+                <>
+                  <label title="Liikkuvat ruudut käyttävät tätä näytemäärää; pysähdysruudut lasketaan täydellä näytemäärällä.">
+                    Näytteet (liike)
+                    <input
+                      aria-label="Animaation liikkeen näytemäärä"
+                      type="number"
+                      min={1}
+                      max={65536}
+                      step={1}
+                      value={motionSamples}
+                      onChange={(e) => setMotionSamples(Number(e.target.value))}
+                    />
+                  </label>
+                  <label title="Laskee valaistuksen alemmalla tarkkuudella ja palauttaa puunsyyt täysresoluutioisista ohjauskuvista.">
+                    Valaistuksen tarkkuus
+                    <select
+                      aria-label="Valaistuksen tarkkuus"
+                      value={renderScale}
+                      disabled={!denoise}
+                      onChange={(e) => setRenderScale(Number(e.target.value))}
+                    >
+                      {renderScales.map((item) => (
+                        <option key={item.value} value={item.value}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
               <label>
                 Valon kimmokkeet
                 <select
@@ -606,7 +774,7 @@ export function AnimationExportPanel({
                   value={bounces}
                   onChange={(e) => setBounces(Number(e.target.value))}
                 >
-                  {[2, 4, 8, 16].map((n) => (
+                  {[4, 6, 8, 12, 16].map((n) => (
                     <option key={n} value={n}>
                       {n}
                     </option>
@@ -619,25 +787,32 @@ export function AnimationExportPanel({
                   checked={denoise}
                   onChange={(e) => setDenoise(e.target.checked)}
                 />{' '}
-                Kohinanpoisto
+                {engine === 'gpu' ? 'AI-kohinanpoisto (OIDN)' : 'Kohinanpoisto'}
               </label>
-              <label
-                className="camera-checkbox"
-                title="Vakauttaa kameraliikkeen hajavalaistusta. Lasi ja heijastukset säilyvät nykyisestä kuvasta. Liikkuvat objektit nollaavat historian."
-              >
-                <input
-                  type="checkbox"
-                  checked={temporal}
-                  disabled={!denoise}
-                  onChange={(e) => setTemporal(e.target.checked)}
-                />{' '}
-                Vakauta valaistus liikkeessä
-              </label>
+              {engine === 'trace' && (
+                <label
+                  className="camera-checkbox"
+                  title="Vakauttaa kameraliikkeen hajavalaistusta. Lasi ja heijastukset säilyvät nykyisestä kuvasta."
+                >
+                  <input
+                    type="checkbox"
+                    checked={temporal}
+                    disabled={!denoise}
+                    onChange={(e) => setTemporal(e.target.checked)}
+                  />{' '}
+                  Vakauta valaistus liikkeessä
+                </label>
+              )}
             </>
           )}
           <div className="camera-actions">
+            {engine === 'gpu' && !bridge?.ok && (
+              <button type="button" onClick={() => void checkBridge(false)}>
+                Tarkista GPU-yhteys
+              </button>
+            )}
             <button onClick={() => void run(true)}>Testrenderöi nykyinen ruutu</button>
-            {format === 'png' && canPickDirectory && (
+            {engine !== 'gpu' && format === 'png' && canPickDirectory && (
               <button
                 onClick={() => void run(false, true)}
                 title="Valitse aiemmin aloitettu PNG-vientikansio ja jatka puuttuvista ruuduista"
@@ -645,29 +820,34 @@ export function AnimationExportPanel({
                 Jatka PNG-kansiota
               </button>
             )}
-            <button className="button dark" onClick={() => void run(false)}>
+            <button
+              className="button dark"
+              disabled={engine === 'gpu' && !bridge?.ok}
+              onClick={() => void run(false)}
+            >
               Renderöi animaatio
             </button>
           </div>
         </fieldset>
+        {!running && engine === 'gpu' && (
+          <p className="muted">
+            {bridge?.ok
+              ? `Paikallinen GPU-kiihdytin valmis: ${bridge.device} (${bridge.backend}, Blender ${bridge.blenderVersion}). Käyttää rautapohjaista säteenseurantaa ja AI-kohinanpoistoa täydellä resoluutiolla.`
+              : 'Paikallista GPU-kiihdytintä ei havaittu osoitteessa 127.0.0.1:47291. Käynnistä se päätteessä komennolla: npm run render:gpu (toimii NVIDIA OptiX/CUDA, AMD HIP, Intel oneAPI ja Apple Metal -korteilla).'}
+          </p>
+        )}
         {!running && previewSummary && (
           <p className="muted">
             {previewSummary.exact
-              ? `${previewSummary.frames} ruutua: ${previewSummary.moving} liikkuvaa · ${previewSummary.still} pysähdystä · ${previewSummary.reused} kopioitavaa (uudelleenkäyttö ilman uudelleenlaskentaa).`
+              ? `${previewSummary.frames} ruutua: ${previewSummary.moving} liikkuvaa · ${previewSummary.still} pysähdystä · ${previewSummary.reused} kopioitavaa (ei lasketa uudelleen).`
               : `${previewSummary.frames} ruutua valitulla aikavälillä.`}
           </p>
         )}
-        {!running && (
+        {!running && engine !== 'gpu' && (
           <p className="muted">
             {engine === 'pbr'
-              ? 'Nopea PBR-vienti käyttää näytönohjaimen reaaliaikaista materiaali- ja varjorenderöintiä. Koko kierros valmistuu yleensä sekunneissa ja sopii reitin tarkistukseen sekä esittelyihin.'
-              : 'Turbo-säteenseuranta yhdistää 75 % valaistusskaalan (täysresoluutioinen albedon ja reunojen palautus), kevyemmät liikeruudut ja suuremmat GPU-erät. Aloita testruudusta ja pidä välilehti näkyvissä.'}
-          </p>
-        )}
-        {format === 'png' && !running && (
-          <p className="muted">
-            Valitse tallennuskansio. Keskeytyksen jälkeen voit jatkaa puuttuvista ruuduista Jatka
-            PNG-kansiota -painikkeella.
+              ? 'Nopea PBR-vienti sopii kamerareitin ja ajoituksen pikavarmistukseen sekunneissa.'
+              : 'Selaimen WebGL-säteenseuranta toimii ilman taustapalvelua. Suurissa sisätiloissa paikallinen GPU-kiihdytin on huomattavasti nopeampi ja puhtaampi.'}
           </p>
         )}
       </details>
@@ -686,7 +866,10 @@ export function AnimationExportPanel({
                 : 'Renderöintityön tila'}
             </strong>
             <span>
-              {completed} / {total} ruutua tallennettu · {duration(elapsed)}
+              {completed} / {total} ruutua · kulunut {formatDuration(elapsed)}
+              {running && !finalizing && remainingSeconds !== undefined
+                ? ` · jäljellä n. ${formatDuration(remainingSeconds)}`
+                : ''}
             </span>
             {running && (
               <button onClick={() => controller.current?.abort()}>Keskeytä renderöinti</button>
@@ -711,22 +894,16 @@ export function AnimationExportPanel({
           )}
           <p role="status">
             {message || progress?.detail || 'Valmistellaan renderöintiä'}
-            {running &&
-              !finalizing &&
-              ((progress?.diagnostics?.reusedFrames ?? 0) > 0
-                ? ' · pysähdyksen valmis kuva käytetään uudelleen'
-                : average > 0
-                  ? ` · suuntaa-antava arvio jäljellä ${duration(Math.ceil(Math.max(0, total - position) * average))}`
-                  : total > 1
-                    ? ' · aika-arvio tarkentuu kahden valmistuneen ruudun jälkeen'
-                    : ' · ensimmäinen ruutu sisältää myös alkuvalmistelun')}
+            {running && !finalizing && remainingSeconds === undefined && total > 1
+              ? ' · aika-arvio lasketaan ensimmäisten ruutujen jälkeen'
+              : ''}
           </p>
-          {progress?.diagnostics && !running && (
+          {(progress?.diagnostics || gpuDiagnostics) && !running && (
             <button
               className="animation-render-diagnostics"
               onClick={() =>
                 downloadFile(
-                  JSON.stringify(progress.diagnostics, null, 2),
+                  JSON.stringify(gpuDiagnostics ?? progress?.diagnostics, null, 2),
                   'nivo-animation-render-diagnostics.json',
                   'application/json',
                 )
