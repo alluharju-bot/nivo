@@ -233,9 +233,11 @@ def configure_cycles(scene, job, backend):
     scene.render.engine = 'CYCLES'
     scene.render.use_persistent_data = True
     scene.cycles.device = 'CPU' if backend == 'CPU' else 'GPU'
-    scene.cycles.samples = max(1, int(job.get('samples', 64)))
+    samples = max(1, int(job.get('samples', 64)))
+    scene.cycles.samples = samples
     scene.cycles.use_adaptive_sampling = True
-    scene.cycles.adaptive_threshold = float(job.get('adaptiveThreshold', 0.02))
+    default_thresh = 0.025 if samples <= 32 else 0.018
+    scene.cycles.adaptive_threshold = float(job.get('adaptiveThreshold', default_thresh))
     scene.cycles.use_animated_seed = False
 
     bounces = max(1, min(16, int(job.get('bounces', 8))))
@@ -245,6 +247,16 @@ def configure_cycles(scene, job, backend):
     scene.cycles.transmission_bounces = max(6, bounces)
     scene.cycles.transparent_max_bounces = max(8, bounces)
     scene.cycles.volume_bounces = 0
+    if hasattr(scene.cycles, 'min_light_bounces'):
+        scene.cycles.min_light_bounces = min(2, bounces)
+    if hasattr(scene.cycles, 'min_transparent_bounces'):
+        scene.cycles.min_transparent_bounces = min(2, bounces)
+    if hasattr(scene.cycles, 'caustics_reflective'):
+        scene.cycles.caustics_reflective = False
+    if hasattr(scene.cycles, 'caustics_refractive'):
+        scene.cycles.caustics_refractive = False
+    if hasattr(scene.cycles, 'blur_glossy'):
+        scene.cycles.blur_glossy = 1.0
     scene.cycles.sample_clamp_indirect = 10.0
 
     denoise = bool(job.get('denoise', True))
@@ -260,7 +272,7 @@ def configure_cycles(scene, job, backend):
             pass
         if hasattr(scene.cycles, 'denoising_prefilter'):
             try:
-                scene.cycles.denoising_prefilter = 'ACCURATE'
+                scene.cycles.denoising_prefilter = 'FAST'
             except Exception:
                 pass
         if hasattr(scene.cycles, 'denoising_use_gpu'):
@@ -369,8 +381,16 @@ def encode_mp4_via_blender(job_dir, frame_paths, width, height, fps, out_mp4):
     enc_scene.render.filepath = str(out_mp4)
     enc_scene.render.use_file_extension = False
 
-    bpy.ops.render.render(animation=True, scene=enc_scene.name)
-    bpy.data.scenes.remove(enc_scene)
+    # Blender 5.0 reads animation frame_start/frame_end from the active window scene.
+    prev_scene = bpy.context.window.scene if bpy.context.window else bpy.context.scene
+    try:
+        if bpy.context.window:
+            bpy.context.window.scene = enc_scene
+        bpy.ops.render.render(animation=True, scene=enc_scene.name)
+    finally:
+        if bpy.context.window and prev_scene:
+            bpy.context.window.scene = prev_scene
+        bpy.data.scenes.remove(enc_scene)
 
 
 def pack_png_zip(frame_paths, job, out_zip):
@@ -446,6 +466,7 @@ def run_job(job_dir):
     ewma_sec = None
     alpha = 0.35
     job_start = time.perf_counter()
+    last_preview_time = 0.0
 
     # Track animated body nodes by custom property or name if spotlights need moving transforms
     for idx, fr in enumerate(frames):
@@ -512,10 +533,15 @@ def run_job(job_dir):
         else:
             ewma_sec = ewma_sec * (1.0 - alpha) + dt * alpha
 
-        try:
-            write_preview_jpeg(out_png, preview_jpg)
-            preview_ok = True
-        except Exception:
+        now_preview = time.perf_counter()
+        if computed_frames == 1 or computed_frames == unique_count or (now_preview - last_preview_time) >= 4.0:
+            try:
+                write_preview_jpeg(out_png, preview_jpg)
+                preview_ok = True
+                last_preview_time = now_preview
+            except Exception:
+                preview_ok = False
+        else:
             preview_ok = False
 
         remaining_unique = max(0, unique_count - computed_frames)
