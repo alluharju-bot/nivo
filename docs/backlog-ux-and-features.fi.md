@@ -1,52 +1,48 @@
-# Nivo — Käyttökokemus-, UI- ja ominaisuusbacklog (26.11.2026)
+# Nivo — Käyttökokemus-, UI-, renderöinti- ja ominaisuusbacklog (26.11.2026)
 
 Kirjattu käyttäjän käytännön mallinnus- ja animaatiotyön pohjalta.
 
 ## 1. Heti korjatut kohdat (`feat/fast-animation-pipeline`)
 
-- [x] **1. Piilotus poistaa aktiivisen valinnan:** Kun kappale, ryhmä tai valinta piilotetaan (`H` tai mallilistan silmä-ikoni), piilotetut osat ja ryhmävalinta poistuvat aktiivisesta valinnasta automaattisesti ilman erillistä `Esc`-painallusta.
-- [x] **2. Ryhmävalinnan selkeä korostusväri:** Ryhmän valinta ja uuden ryhmän luonti korostavat ryhmään kuuluvat kappaleet selkeällä **violetilla/indigolla** (`#7c5cff` / `#4f2cc9`) erotuksena vihreästä yksittäisvalinnasta — sekä 3D-näkymässä että mallilistassa.
-- [x] **3a. Sisäkkäiset ryhmät eivät aukea automaattisesti:** Uudessa tai tallentamattomassa projektissa ryhmät alkavat oletuksena **suljettuina**, ja käyttäjän avaus-/sulkemistila säilyy näkymänvaihtojen yli. Lisätty myös 1-klikkauksen **Sulje/Avaa kaikki ryhmät** -painike listan otsikkoon.
-- [x] **3b. Mallilistan hyppiminen ryhmiä suljettaessa/avatessa:** `VirtualTreeRows` ja `ObjectTree` vierittävät nyt aktiiviseen kohteeseen vain, kun valittu kohde aidosti vaihtuu — eivät enää kansion nuolta napsautettaessa.
-- [x] **3c. Luonnollinen `Ctrl`- ja `Shift`-monivalinta myös ryhmille:**
-  - `Ctrl/⌘ + napsautus` ryhmään lisää tai poistaa koko ryhmän osat valinnasta (useiden ryhmien samanaikainen valinta toimii suoraan siirrossa, piilotuksessa jne.).
-  - `Shift + napsautus` valitsee yhtenäisen rivivälin sekä yksittäisten osien että ryhmärivien yli.
+- [x] **1. Piilotus poistaa aktiivisen valinnan:** Kappaleen, ryhmän tai valinnan piilotus (`H` tai silmä-ikoni) tyhjentää piilotetut kohteet valinnasta ilman erillistä `Esc`-painallusta.
+- [x] **2. Ryhmävalinnan selkeä korostusväri:** Ryhmävalinta korostaa ryhmän osat selkeällä violetilla/indigolla (`#7c5cff` / `#4f2cc9`) sekä 3D-näkymässä että mallilistassa.
+- [x] **3a. Sisäkkäiset ryhmät pysyvät kiinni:** Uudessa/tallentamattomassa projektissa ryhmät alkavat suljettuina, tila säilyy näkymien vaihdossa ja listassa on 1-klikkauksen **Sulje/Avaa kaikki** -painike.
+- [x] **3b. Mallilistan hyppiminen korjattu:** Vieritys ei enää hyppää kansion nuolta suljettaessa/avatessa.
+- [x] **3c. Luonnollinen `Ctrl`- ja `Shift`-monivalinta myös ryhmille:** `Ctrl/⌘ + napsautus` lisää/poistaa kokonaisia ryhmiä; `Shift + napsautus` valitsee yhtenäisen rivivälin osien ja ryhmien yli.
 
 ---
 
-## 2. UI:n selkeytys ja bloattien karsinta (Kohta 4 — suunniteltava kokonaisuutena)
+## 2. Seuraavat mallinnus- ja kameraparannukset
 
-Nykyisessä käyttöliittymässä on kertynyt runsaasti työkaluja ja paneeleja nopean kehityksen myötä (`src/App.tsx` ~12 000 riviä, yli 70 UI-komponenttia). Suositeltu selkeytyssuunnitelma vaiheittain:
-
-1. **Kontekstuaalinen oikea ominaisuuspaneeli:** Näytä kerralla vain valitun kohteen kannalta olennaiset osiot (esim. kappale vs. ryhmä vs. kamera vs. valo), ja siirrä harvemmin tarvittavat hienosäädöt (optiikka, kulutuskerrokset, UV-koordinaatit) siisteihin suljettaviin aliosioihin.
-2. **Työkalupalkin looginen ryhmittely työtiloihin:**
-   - **Mallinnus:** Perusmuodot (Suorakulmio, Ympyrä, Kynä), Muokkaus (Pursotus, Siirto, Kierto, Skaalaus, Viiste/Pyöristys), Leikkaus/Boolean, Mitat.
-   - **Sisustus & Kalusteet:** Kalusterakentaja, Komponentit, Asettelu/Jako.
-   - **Pintamateriaalit & Valot:** Materiaalit, Väri, Kerrokset, Valaisimet.
-   - **Esitys & Animaatio:** Kamerakierros, Renderöinti (selain / paikallinen GPU), Piirustukset/Tekniset arkit, Määrälaskenta.
-3. **Yhdenmukainen pikavalikko ja komentohaku (`Ctrl+K`):** Keskitetään harvinaiset erikoistyökalut (esim. murtaminen/räjähdys, kokeelliset verkkomuokkaukset, LOD-paketti) työkalurivin sijaan selkeään alavalikkoon tai komentohakuun.
-4. **Mallilistan parannukset (jatko):**
-   - Hakukenttä ja suodattimet mallilistan yläosaan (_Hae nimellä_, _Vain piilotetut_, _Vain valot_, _Vain lukitut_).
-   - **Isoloi valinta** (`Shift+I` tai silmävalikko: piilota kaikki muut paitsi valittu osa/ryhmä ja palaa yhdellä klikkauksella).
+- [ ] **Mallilistan haku & suodatus:** Hakukenttä listan yläosaan (_nimellä_, _vain piilotetut_, _vain valot_, _vain lukitut_).
+- [ ] **Peilaus (Mirror X / Y / Z):** Yhden klikkauksen peilaus kappaleille ja ryhmille (ovien ja kalusteiden kätisyys).
+- [ ] **Kamerareitin parannukset (`cameraAnimation.ts`):**
+  - **Katkeava siirtymä (`cut`):** Suora leikkaus scenestä toiseen ilman kameraliikettä välistä.
+  - **Tasainen etenemisnopeus:** Kaaripituusparametrisointi, jotta kameran vauhti ei kiihdy/hidastu pisteiden etäisyyksien mukaan.
+  - **Seinätörmäysvaroitus:** Varoitus jos Catmull–Rom-kaarre leikkaa geometrian läpi.
+- [ ] **Olemassa olevien ominaisuuksien parempi löydettävyys (UI-selkeytys, Kohta 4):**
+  - **Eristä valinta (Isolate)** löytyy nyt nimellä `Eristä valinta` valinnan kontekstitoiminnoista / yläpalkista → tuotava selvemmin myös mallilistan otsikkoon ja pikanäppäimeksi.
+  - **Materiaalipipetti** (`P`-työkalussa) → nopeampi suora pikanäppäin/painike.
+  - **Komponentti- ja tuotekirjasto** (`ProductCatalog` + `ProjectLibrary`) → selkeämpi kytkentä suoraan mallinnustyötilaan ja omien kalusteiden tallennukseen.
+  - **2D-pohjakuvan kalibroitu taustatuonti** (`WorkspaceViews`) → jo toiminnassa, pidetään selkeästi saatavilla.
+  - **UI-bloatin karsinta:** Kontekstuaalinen oikea ominaisuuspaneeli + työkalujen selkeämpi ryhmittely työtiloihin (`Mallinnus`, `Kalusteet`, `Materiaalit & Valot`, `Esitys & Animaatio`), harvinaiset erikoistyökalut siistiin alavalikkoon / `Ctrl+K`-komentohakuun.
 
 ---
 
-## 3. Puuttuvat "ilmeiset" (obvious) perusominaisuudet (Kohta 5)
+## 3. GPU-renderöinnin (Cycles RTX) laadun ja nopeuden lisäparannukset
 
-Kokonaisuuden läpikäynnin perusteella suurimmat arkipäivän mallinnusta ja asiakastyötä nopeuttavat puuttuvat ominaisuudet:
+### Nopeutus (tavoite: 44 min → ~10–20 min samalla tai paremmalla laadulla)
 
-### Mallinnus & tuottavuus
+1. **Architectural Glass -ohitus (`Is Shadow Ray`):** Auringon- ja sisävalo kulkee lasin läpi ilman raskasta kaustista kohinaa, mutta kamera ja heijastukset näkevät aidon taittuvan lasin. Sisätiloissa valtava parannus sekä puhtauteen että nopeuteen.
+2. **Fast GI -kimmokkeet (valinnainen):** Ensimmäiset 2–3 kimmoketta täysin fysikaalisesti, syvemmät nurkkakimmokkeet nopealla approksimaatiolla (~1,5×–2× nopeampi).
+3. **Suorakulmaiset LED-listat Cycles `AREA`-valoiksi:** Korvaa monikolmioisten LED-profiilien emissio-näytteistys yhdellä puhtaalla AREA-valolla (vähemmän kohinaa + nopeampi Light Tree).
+4. **GLB-välimuisti GPU-sillassa (`sceneHash`):** Jos geometria/materiaalit eivät muuttuneet, testruudut ja peräkkäiset ajot ohittavat 50 Mt GLB-pakkauksen ja -siirron (~12 s säästö joka testruudulla).
+5. **OptiX Tensor-ydin -kohinanpoisto valinnaisena OIDN:n rinnalle:** ~0,04 s/ruutu vs. ~1 s/ruutu.
 
-1. **Mallilistan haku ja suodatus** (400+ osan huoneessa tietyn oven, listan tai valon löytäminen nimellä/materiaalilla/tilalla).
-2. **Isoloi valinta (Isolate / Solo mode):** Piilota kaikki muu paitsi valittu ryhmä/osa muokkauksen ajaksi ja palauta yhdellä napilla.
-3. **Peilaus (Mirror / Flip X, Y, Z)** yhdellä klikkauksella (erityisesti kätisyyden vaihto oville, kaapeille ja huonekaluille).
-4. **Lineaarinen ja pyöreä taulukkokopiointi (Array / Pattern)** live-esikatselulla (esim. 12 rimaa 40 mm jaolla tai 6 katto-spottia tasavälein — osittain `RepeatAction`/`DistributionDialog` kattaa tätä, mutta yhdistetty parametrinen taulukko puuttuu).
-5. **Materiaalipipetti (Eyedropper):** Poimi valmis materiaali + pintakäsittely + tekstuurin skaala yhdestä kappaleesta ja maalaa se muihin yhdellä klikkauksella.
-6. **Oma komponentti- ja kalustekirjasto (Reusable Asset Library):** Tallenna itse mallinnettu tuoli, ovi, vedin tai valaisin omaan kirjastoon ja pudota se suoraan toiseen projektiin.
-7. **2D-pohjakuvan (PDF / kuva) kalibroitu tuonti taustakuvaksi:** Mittakaavaan asetettava pohjapiirros (esim. "tämä seinä on 4 200 mm"), jonka päälle huoneen seinät ja aukot voi piirtää suoraan.
+### Kuvanlaatu (asiakasvaikutelma)
 
-### Animaatio & renderöinti
-
-8. **Kamerareitin tasainen nopeus (kaaripituusparametrisointi)** ja **seinätörmäysvaroitus** (ettei Catmull–Rom-kaarre leikkaa seinän läpi).
-9. **Paikallisen GPU-kiihdyttimen paketointi yhden klikkauksen asennukseksi** (myöhemmin muille käyttäjille Windows `.exe` / macOS `.dmg`).
-10. **Automaattinen varmuuskopiointi / projektiversiot paikallisesti** (helppo paluu esim. "ennen kalustemuutosta" -tilaan ilman pilveä).
+1. **AgX `Medium High Contrast` -väriprofiili:** Rikkaampi kontrasti ja luonnollisemmat puunsävyt Blender 5.0:ssa.
+2. **Kevyt Compositor Bloom / Glare LED-valaisimille:** Luonnollinen pehmeä hehku valonlähteiden ympärille.
+3. **Kameran Motion Blur (liike-epäterävyys):** Tekee 24 fps -liikkeestä elokuvamaisen sulavan (säästää 20 % ruutuja verrattuna 30 fps:ään).
+4. **Valinnainen syväterävyys (Depth of Field):** Hienovarainen tarkennus kohteeseen (`camera.target`) yksityiskohtazoomeissa.
+5. **Yleinen jakelupaketti muille käyttäjille:** `tools/render-bridge/` paketoituna myöhemmin yhden klikkauksen `.exe` / `.dmg` -apuohjelmaksi.
