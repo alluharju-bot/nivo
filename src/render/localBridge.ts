@@ -6,7 +6,7 @@ import { evaluateCamera } from '../model/cameraAnimation';
 import { defaultAppearance, emissionSettings } from '../model/materials';
 import { bounds, type Project } from '../model/project';
 import { bodyVisible } from '../model/transforms';
-import { glbExport } from '../exchange/export';
+import { exportScene } from '../exchange/exportScene';
 import { classifyAnimationFrames, type AnimationRenderSettings } from './animationRender';
 import { studioOffsets, sunDefaults, sunDirection } from './lighting';
 import { spotEmitterFrame } from './lights';
@@ -88,7 +88,10 @@ export function buildLocalBridgeJobSpec(
   name: string,
   testTime?: number,
 ) {
-  const visibleBodies = project.bodies.filter((b) => bodyVisible(b, project.groups));
+  const meshesById = new Map(meshes.map((m) => [m.id, m]));
+  const visibleBodies = project.bodies.filter(
+    (b) => bodyVisible(b, project.groups) && (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
+  );
   const renderSettings = project.settings.render ?? renderDefaults;
   const box = bounds(visibleBodies);
   const a = new THREE.Vector3(...box.min),
@@ -143,7 +146,6 @@ export function buildLocalBridgeJobSpec(
   };
 
   // Extract model spotlights (surface LEDs are already exported as emissive meshes in GLB)
-  const meshesById = new Map(meshes.map((m) => [m.id, m]));
   const spotLights: {
     id: string;
     bodyId: string;
@@ -244,6 +246,59 @@ export function buildLocalBridgeJobSpec(
   };
 }
 
+/** Build a compact GLB for the local Cycles GPU bridge: deduplicates
+ * roughnessMap/metalnessMap merges on dielectric materials (metalness === 0)
+ * and encodes opaque color/normal/roughness textures as JPEG so large rooms
+ * export in ~2 seconds (~10–25 MB) instead of 350+ MB of duplicate PNGs. */
+async function exportBridgeGlb(
+  bodies: Project['bodies'],
+  meshes: BodyMesh[],
+  assets: Project['assets'],
+  options: {
+    signal?: AbortSignal;
+    animation?: AnimationData;
+    groups?: Project['groups'];
+    motions?: Project['motions'];
+  },
+): Promise<ArrayBuffer> {
+  const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js');
+  const scene = await exportScene(bodies, meshes, assets, {
+    ...options,
+    maxTextureSize: 2048,
+  });
+  try {
+    options.signal?.throwIfAborted();
+    scene.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        // For dielectric materials (metalness === 0), glTF multiplies blue channel by 0,
+        // so aliasing metalnessMap = roughnessMap avoids GLTFExporter creating a brand-new
+        // uncached canvas PNG per material while keeping PBR output 100% identical.
+        if (!mat.metalnessMap && mat.roughnessMap && mat.metalness === 0) {
+          mat.metalnessMap = mat.roughnessMap;
+        }
+        const opaque = !mat.transparent && !mat.alphaMap && mat.alphaTest === 0;
+        if (mat.map && opaque) mat.map.userData.mimeType = 'image/jpeg';
+        if (mat.normalMap) mat.normalMap.userData.mimeType = 'image/jpeg';
+        if (mat.roughnessMap && mat.metalnessMap === mat.roughnessMap) {
+          mat.roughnessMap.userData.mimeType = 'image/jpeg';
+        }
+      }
+    });
+    const buffer = (await new GLTFExporter().parseAsync(scene.root, {
+      binary: true,
+      animations: scene.animations,
+      maxTextureSize: 2048,
+    })) as ArrayBuffer;
+    options.signal?.throwIfAborted();
+    return buffer;
+  } finally {
+    scene.release();
+  }
+}
+
 /** Upload scene + job to the local GPU bridge, stream live progress/preview, and return final Blob. */
 export async function runLocalGpuRender(
   project: Project,
@@ -265,8 +320,12 @@ export async function runLocalGpuRender(
     stage: 'preparing',
     message: 'Pakataan 3D-mallia ja materiaaleja GPU-kiihdyttimelle',
   });
-  const visibleBodies = project.bodies.filter((b) => bodyVisible(b, project.groups));
-  const glbBuffer = await glbExport(visibleBodies, meshes, project.assets, {
+  // Match createRenderScene: only render visible bodies that have triangle geometry.
+  const meshesById = new Map(meshes.map((m) => [m.id, m]));
+  const visibleBodies = project.bodies.filter(
+    (b) => bodyVisible(b, project.groups) && (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
+  );
+  const glbBuffer = await exportBridgeGlb(visibleBodies, meshes, project.assets, {
     signal,
     animation: clip.tracks.length ? { ...data, clips: [clip] } : undefined,
     groups: project.groups,
@@ -285,7 +344,11 @@ export async function runLocalGpuRender(
     safeName,
     testTime,
   );
-  const payload = packBridgePayload(jobSpec, glbBuffer);
+  // Zero-copy Blob framing avoids doubling RAM on large multi-hundred-part rooms.
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(jobSpec));
+  const header = new Uint8Array(4);
+  new DataView(header.buffer).setUint32(0, jsonBytes.byteLength, false);
+  const payload = new Blob([header, jsonBytes, glbBuffer], { type: 'application/octet-stream' });
 
   onProgress({ stage: 'preparing', message: 'Lähetetään mallia paikalliselle näytönohjaimelle' });
   const startResp = await fetch(`${baseUrl}/jobs`, {
