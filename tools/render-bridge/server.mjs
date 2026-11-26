@@ -313,6 +313,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && url.pathname === '/jobs') {
+    console.log(`[Nivo GPU-kiihdytin] Uusi työ saapui (${req.headers['content-length'] || '?'} B)`);
     if (!healthInfo.ok) {
       sendJson(req, res, 503, { error: healthInfo.error || 'GPU-kiihdytin ei ole valmis.' });
       return;

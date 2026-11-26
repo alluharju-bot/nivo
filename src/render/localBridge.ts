@@ -44,7 +44,7 @@ export type LocalBridgeProgress = {
 /** Probe whether a user's local Nivo GPU Accelerator bridge is running on 127.0.0.1. */
 export async function detectLocalGpuBridge(
   baseUrl = DEFAULT_LOCAL_BRIDGE_URL,
-  timeoutMs = 700,
+  timeoutMs = 3000,
 ): Promise<LocalBridgeHealth | undefined> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -268,9 +268,9 @@ export async function runLocalGpuRender(
   const visibleBodies = project.bodies.filter((b) => bodyVisible(b, project.groups));
   const glbBuffer = await glbExport(visibleBodies, meshes, project.assets, {
     signal,
-    animation: { ...data, clips: [clip] },
+    animation: clip.tracks.length ? { ...data, clips: [clip] } : undefined,
     groups: project.groups,
-    motions: project.motions,
+    motions: clip.tracks.length ? project.motions : undefined,
   });
   signal.throwIfAborted();
 

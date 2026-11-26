@@ -145,9 +145,12 @@ export function AnimationExportPanel({
 
   useEffect(() => {
     mounted.current = true;
-    void checkBridge(true);
+    // Defer initial probe by one frame so heavy initial WebGL scene setup on mount
+    // cannot starve the localhost fetch timeout.
+    const raf = window.requestAnimationFrame(() => void checkBridge(true));
     return () => {
       mounted.current = false;
+      window.cancelAnimationFrame(raf);
       controller.current?.abort();
     };
   }, []);
