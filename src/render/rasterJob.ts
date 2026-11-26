@@ -12,6 +12,7 @@ import {
   type RenderFrameTiming,
   type RenderJobProgress,
 } from './traceJob';
+import { bindPreviewShadowsOnce } from './materials';
 import { screenVertex } from './traceDenoise';
 
 export type RasterJobOptions = {
@@ -115,10 +116,23 @@ export async function renderRasterFrames(
     renderer.setSize(width, height, false);
     renderer.toneMapping = snapshot.toneMapping;
     renderer.toneMappingExposure = snapshot.exposure;
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = snapshot.shadows ?? true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
+
+    const sceneBox = new THREE.Box3().setFromObject(snapshot.scene);
+    const sceneSize = sceneBox.isEmpty() ? 1000 : sceneBox.getSize(new THREE.Vector3()).length();
+    const rasterNear = Math.max(0.5, Math.min(10, sceneSize * 0.0005));
+    const rasterFar = Math.max(5000, sceneSize * 20);
+    const tuneRasterCamera = () => {
+      if (snapshot.camera instanceof THREE.PerspectiveCamera) {
+        snapshot.camera.near = rasterNear;
+        snapshot.camera.far = Math.max(rasterFar, snapshot.camera.position.length() * 4);
+        snapshot.camera.updateProjectionMatrix();
+      }
+    };
+    tuneRasterCamera();
 
     if (!snapshot.scene.environment) {
       const room = new RoomEnvironment();
@@ -127,6 +141,17 @@ export async function renderRasterFrames(
       snapshot.scene.environment = fallbackEnv.texture;
       room.dispose();
       pmrem.dispose();
+    } else {
+      // Populate Three r186's PMREM cache before any material draw. Otherwise a
+      // nested environment conversion can restore a stale texture-unit cursor and
+      // leave too few bindings for rooms with shadowed lights and PBR maps.
+      const probeGeometry = new THREE.PlaneGeometry(1, 1);
+      const probeMaterial = new THREE.MeshStandardMaterial();
+      bindPreviewShadowsOnce(probeMaterial);
+      const probe = new THREE.Mesh(probeGeometry, probeMaterial);
+      renderer.compile(probe, snapshot.camera, snapshot.scene);
+      probeGeometry.dispose();
+      probeMaterial.dispose();
     }
 
     const images = new Set<HTMLImageElement>();
@@ -160,12 +185,13 @@ export async function renderRasterFrames(
     if (scale > 1.05) {
       const sw = Math.min(maxDim, Math.round(width * scale));
       const sh = Math.min(maxDim, Math.round(height * scale));
+      // Avoid MSAA render targets here: Three.js transmission passes switch FBOs
+      // mid-frame and can corrupt resolves on multisampled half-float targets.
       supersampleTarget = new THREE.WebGLRenderTarget(sw, sh, {
         type: THREE.HalfFloatType,
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         depthBuffer: true,
-        samples: Math.min(4, renderer.capabilities.maxSamples || 0),
       });
       blitMaterial = new THREE.ShaderMaterial({
         depthTest: false,
@@ -224,6 +250,7 @@ export async function renderRasterFrames(
       const frameStarted = performance.now();
       frameRendered = false;
       const geometryChanged = applyFrame(frame);
+      tuneRasterCamera();
       const same = stillFrame(snapshot.camera, geometryChanged);
       if (options.reuseStillFrames && same && hasRenderedCanvas) {
         const writingStarted = performance.now();
@@ -297,6 +324,10 @@ export async function renderRasterFrames(
     supersampleTarget?.dispose();
     fallbackEnv?.dispose();
     look.dispose();
+    snapshot.scene.traverse((object) => {
+      if (object instanceof THREE.DirectionalLight || object instanceof THREE.SpotLight)
+        object.shadow.dispose();
+    });
     snapshot.dispose();
     renderer?.dispose();
     renderer?.forceContextLoss();

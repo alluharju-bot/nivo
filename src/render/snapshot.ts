@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { omitPreviewLights } from './lights';
 import { isTraceEnvironment } from './environment';
+import { bindPreviewShadowsOnce } from './materials';
 import type { TraceMaterial } from './lighting';
 import type { ImageLookSettings } from './imageLook';
 
@@ -10,6 +11,7 @@ export type RenderSnapshot = {
   aspect: number;
   exposure: number;
   toneMapping: THREE.ToneMapping;
+  shadows?: boolean;
   look?: ImageLookSettings;
   dispose: () => void;
 };
@@ -32,10 +34,24 @@ export function captureRenderScene(
   if (mode === 'trace') omitPreviewLights(snapshot);
   else {
     const traceOnly: THREE.Object3D[] = [];
+    const lightTargets: { parent: THREE.Object3D; target: THREE.Object3D }[] = [];
     snapshot.traverse((object) => {
-      if (object.userData.traceOnly) traceOnly.push(object);
+      if (object.userData.traceOnly) {
+        traceOnly.push(object);
+        return;
+      }
+      // Three's SpotLight/DirectionalLight.clone() creates a detached target whose
+      // matrixWorld stays stuck at the origin unless attached to the cloned parent.
+      if (
+        (object instanceof THREE.SpotLight || object instanceof THREE.DirectionalLight) &&
+        !object.target.parent
+      ) {
+        lightTargets.push({ parent: object.parent ?? snapshot, target: object.target });
+      }
     });
     traceOnly.forEach((object) => object.removeFromParent());
+    lightTargets.forEach(({ parent, target }) => parent.add(target));
+    snapshot.updateMatrixWorld(true);
   }
   const textures = new Map<THREE.Texture, THREE.Texture>();
   const copyTexture = (original: THREE.Texture) => {
@@ -59,13 +75,17 @@ export function captureRenderScene(
     resources.add(mesh.geometry);
     const copyMaterial = (source: THREE.Material) => {
       const material = source.clone();
-      // Three's copy() does not copy the path tracer's material extension.
+      // Three's copy() does not copy the path tracer's material extension or onBeforeCompile.
       if (
         source instanceof THREE.MeshStandardMaterial &&
-        material instanceof THREE.MeshStandardMaterial &&
-        (source as TraceMaterial).castShadow !== undefined
-      )
-        (material as TraceMaterial).castShadow = (source as TraceMaterial).castShadow;
+        material instanceof THREE.MeshStandardMaterial
+      ) {
+        if ((source as TraceMaterial).castShadow !== undefined)
+          (material as TraceMaterial).castShadow = (source as TraceMaterial).castShadow;
+        // Re-apply r186 duplicate shadow-sampler workaround so rooms with multiple
+        // shadowed lights + PBR maps never overflow WebGL's 16 fragment texture units.
+        if (mode === 'raster') bindPreviewShadowsOnce(material);
+      }
       resources.add(material);
       for (const [key, value] of Object.entries(material))
         if (value instanceof THREE.Texture)
@@ -90,6 +110,7 @@ export function captureRenderScene(
     aspect,
     exposure,
     toneMapping,
+    shadows: true,
     look: look ? { look: look.look, lookStrength: look.lookStrength } : undefined,
     dispose: () => {
       if (disposed) return;

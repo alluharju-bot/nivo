@@ -33,15 +33,17 @@ it('owns render resources independently of subsequent model, material and camera
   material.dispose();
 });
 
-it('preserves preview lights for raster exports while omitting trace-only emitters', () => {
+it('preserves preview lights, light targets and shadow sampler guard for raster exports', () => {
   const scene = new THREE.Scene(),
     camera = new THREE.PerspectiveCamera(38, 2);
   const previewLight = new THREE.DirectionalLight('#ffffff', 2);
   previewLight.userData.previewOnly = true;
+  previewLight.target.position.set(10, 20, 30);
   const traceGroup = new THREE.Group();
   traceGroup.visible = false;
   traceGroup.userData.traceOnly = true;
-  scene.add(previewLight, traceGroup);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshPhysicalMaterial());
+  scene.add(previewLight, previewLight.target, traceGroup, mesh);
   const raster = captureRenderScene(
     scene,
     camera,
@@ -51,8 +53,20 @@ it('preserves preview lights for raster exports while omitting trace-only emitte
     undefined,
     'raster',
   );
-  expect(raster.scene.children).toHaveLength(1);
-  expect(raster.scene.children[0].userData.previewOnly).toBe(true);
+  const clonedLight = raster.scene.children.find(
+    (o): o is THREE.DirectionalLight => o instanceof THREE.DirectionalLight,
+  );
+  expect(clonedLight?.userData.previewOnly).toBe(true);
+  expect(clonedLight?.target.parent).toBe(raster.scene);
+  expect(clonedLight?.target.position.toArray()).toEqual([10, 20, 30]);
+  expect(raster.scene.children.some((o) => o.userData.traceOnly)).toBe(false);
+  const clonedMesh = raster.scene.children.find((o): o is THREE.Mesh => o instanceof THREE.Mesh);
+  const uniforms = { spotShadowMap: { needsUpdate: true } };
+  (clonedMesh?.material as THREE.MeshPhysicalMaterial).onBeforeCompile(
+    { uniforms } as unknown as THREE.WebGLProgramParametersWithUniforms,
+    {} as THREE.WebGLRenderer,
+  );
+  expect(uniforms.spotShadowMap.needsUpdate).toBe(false);
   raster.dispose();
   const trace = captureRenderScene(
     scene,
@@ -63,8 +77,10 @@ it('preserves preview lights for raster exports while omitting trace-only emitte
     undefined,
     'trace',
   );
-  expect(trace.scene.children).toHaveLength(1);
-  expect(trace.scene.children[0].userData.traceOnly).toBe(true);
-  expect(trace.scene.children[0].visible).toBe(true);
+  expect(trace.scene.children.some((o) => o.userData.previewOnly)).toBe(false);
+  const clonedTrace = trace.scene.children.find((o) => o.userData.traceOnly);
+  expect(clonedTrace?.visible).toBe(true);
   trace.dispose();
+  mesh.geometry.dispose();
+  (mesh.material as THREE.Material).dispose();
 });

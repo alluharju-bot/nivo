@@ -92,7 +92,7 @@ export function AnimationExportPanel({
   const [bounces, setBounces] = useState(4);
   const [renderScale, setRenderScale] = useState(0.75);
   const [filterGlossy, setFilterGlossy] = useState(0.5);
-  const [supersample, setSupersample] = useState<1 | 1.5 | 2>(1.5);
+  const [supersample, setSupersample] = useState<1 | 1.5 | 2>(1);
   const [temporal, setTemporal] = useState(true);
   const [start, setStart] = useState(0),
     [end, setEnd] = useState(s.clip?.duration ?? 1);
@@ -449,8 +449,8 @@ export function AnimationExportPanel({
                 value={supersample}
                 onChange={(e) => setSupersample(Number(e.target.value) as 1 | 1.5 | 2)}
               >
-                <option value={1}>1× · nopein</option>
-                <option value={1.5}>1,5× · terävä (suositus)</option>
+                <option value={1}>1× · vakaa MSAA (suositus)</option>
+                <option value={1.5}>1,5× · terävä</option>
                 <option value={2}>2× · huippulaatu</option>
               </select>
             </label>
