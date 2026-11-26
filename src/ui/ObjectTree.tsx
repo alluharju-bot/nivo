@@ -7,6 +7,8 @@ import {
   Palette,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Eye,
   EyeOff,
   FolderPlus,
@@ -55,8 +57,8 @@ export function ObjectTree({
   multiSelect: boolean;
   onMultiSelect: () => void;
   onSelect: (id: string, additive: boolean) => void;
-  onSelectGroup: (id: string) => void;
-  onSelectRange: (ids: string[]) => void;
+  onSelectGroup: (id: string, additive: boolean) => void;
+  onSelectRange: (ids: string[], additive: boolean) => void;
   onFit: (id: string) => void;
   onBody: (id: string, patch: Partial<Body>) => void;
   onGroup: (id: string, patch: Partial<BodyGroup>) => void;
@@ -92,23 +94,28 @@ export function ObjectTree({
     },
   );
   const selectedSet = useMemo(() => new Set(selected), [selected]);
-  const { byGroup, children, groupCounts } = useMemo(() => {
+  const { byGroup, children, groupCounts, groupBodyIds } = useMemo(() => {
     const byGroup = new Map<string | undefined, Body[]>();
     const children = new Map<string | undefined, BodyGroup[]>();
     const groupCounts = new Map<string, number>();
+    const groupBodyIds = new Map<string, string[]>();
     for (const body of bodies) {
       const list = byGroup.get(body.groupId) ?? [];
       list.push(body);
       byGroup.set(body.groupId, list);
-      for (const group of groupAncestors(groups, body.groupId))
+      for (const group of groupAncestors(groups, body.groupId)) {
         groupCounts.set(group.id, (groupCounts.get(group.id) ?? 0) + 1);
+        const ids = groupBodyIds.get(group.id) ?? [];
+        ids.push(body.id);
+        groupBodyIds.set(group.id, ids);
+      }
     }
     for (const group of groups) {
       const list = children.get(group.parentId) ?? [];
       list.push(group);
       children.set(group.parentId, list);
     }
-    return { byGroup, children, groupCounts };
+    return { byGroup, children, groupCounts, groupBodyIds };
   }, [bodies, groups]);
   type FlatRow =
     | { kind: 'body'; body: Body; depth: number }
@@ -128,7 +135,33 @@ export function ObjectTree({
     append();
     return rows;
   }, [byGroup, children, collapsed]);
+  const rowKey = (item: FlatRow) => (item.kind === 'body' ? item.body.id : item.group.id);
+  const selectRangeTo = (targetKey: string, additive: boolean) => {
+    const anchorKey = rangeAnchor.current ?? activeKey ?? selected[0];
+    const start = anchorKey ? flatRows.findIndex((r) => rowKey(r) === anchorKey) : -1;
+    const end = flatRows.findIndex((r) => rowKey(r) === targetKey);
+    if (start < 0 || end < 0) return false;
+    if (!rangeAnchor.current) rangeAnchor.current = anchorKey;
+    const slice = flatRows.slice(Math.min(start, end), Math.max(start, end) + 1);
+    const ids = [
+      ...new Set(
+        slice.flatMap((r) =>
+          r.kind === 'body' ? [r.body.id] : (groupBodyIds.get(r.group.id) ?? []),
+        ),
+      ),
+    ];
+    onSelectRange(ids, additive);
+    return true;
+  };
+  const isGroupSelected = (groupId: string) => {
+    if (selectedGroupId === groupId) return true;
+    const ids = groupBodyIds.get(groupId);
+    return !!ids?.length && ids.every((id) => selectedSet.has(id));
+  };
+  const lastRevealed = useRef(revealKey);
   useLayoutEffect(() => {
+    if (lastRevealed.current === revealKey) return;
+    lastRevealed.current = revealKey;
     if (!activeKey || bodies.length + groups.length > 400) return;
     const list = tree.current?.querySelector<HTMLElement>('.object-list');
     const row = tree.current?.querySelector<HTMLElement>(
@@ -139,7 +172,7 @@ export function ObjectTree({
       rect = row.getBoundingClientRect();
     if (rect.top < view.top) list.scrollTop += rect.top - view.top;
     else if (rect.bottom > view.bottom) list.scrollTop += rect.bottom - view.bottom;
-  }, [activeKey, revealKey, collapsed]);
+  }, [activeKey, revealKey]);
   const dropClass = (id: string) =>
     drag?.drop?.id === id ? (drag.drop.allowed ? ' tree-drop-active' : ' tree-drop-invalid') : '';
   const rename = (item: Body | BodyGroup, kind: 'body' | 'group') => (
@@ -210,16 +243,9 @@ export function ObjectTree({
               )
             }
             onClick={(e) => {
-              const order = flatRows.flatMap((r) => (r.kind === 'body' ? [r.body.id] : []));
-              const anchor = order.indexOf(rangeAnchor.current ?? selected[0]),
-                end = order.indexOf(body.id);
-              if (e.shiftKey && anchor >= 0 && end >= 0) {
-                if (!rangeAnchor.current) rangeAnchor.current = order[anchor];
-                onSelectRange(order.slice(Math.min(anchor, end), Math.max(anchor, end) + 1));
-              } else {
-                rangeAnchor.current = body.id;
-                onSelect(body.id, e.shiftKey || e.ctrlKey || e.metaKey);
-              }
+              if (e.shiftKey && selectRangeTo(body.id, e.ctrlKey || e.metaKey)) return;
+              rangeAnchor.current = body.id;
+              onSelect(body.id, e.ctrlKey || e.metaKey);
             }}
             onDoubleClick={() => setRenaming(body.id)}
             onKeyDown={(e) => {
@@ -319,9 +345,13 @@ export function ObjectTree({
             className="group-select"
             aria-label={`Valitse ryhmä: ${group.name}`}
             disabled={busy}
-            aria-pressed={selectedGroupId === group.id}
+            aria-pressed={isGroupSelected(group.id)}
             onPointerDown={(e) => start(e, { kind: 'group', id: group.id }, group.name)}
-            onClick={() => onSelectGroup(group.id)}
+            onClick={(e) => {
+              if (e.shiftKey && selectRangeTo(group.id, e.ctrlKey || e.metaKey)) return;
+              rangeAnchor.current = group.id;
+              onSelectGroup(group.id, e.ctrlKey || e.metaKey);
+            }}
             onDoubleClick={() => setRenaming(group.id)}
             onKeyDown={(e) => {
               if (e.key === 'F2') {
@@ -374,7 +404,7 @@ export function ObjectTree({
         return (
           <section
             key={group.id}
-            className={`object-group ${selectedGroupId === group.id ? 'selected-group' : ''} ${drag?.move.kind === 'group' && drag.move.id === group.id ? 'tree-dragging' : ''}`}
+            className={`object-group ${isGroupSelected(group.id) ? 'selected-group' : ''} ${drag?.move.kind === 'group' && drag.move.id === group.id ? 'tree-dragging' : ''}`}
             data-testid={`group-${group.id}`}
           >
             {groupHeading(group)}
@@ -436,6 +466,26 @@ export function ObjectTree({
         >
           Monivalinta
         </button>
+        {groups.length > 0 && (
+          <button
+            type="button"
+            aria-label={
+              collapsed.size < groups.length ? 'Sulje kaikki ryhmät' : 'Avaa kaikki ryhmät'
+            }
+            title={collapsed.size < groups.length ? 'Sulje kaikki ryhmät' : 'Avaa kaikki ryhmät'}
+            onClick={() =>
+              setCollapsed(
+                collapsed.size < groups.length ? new Set(groups.map((g) => g.id)) : new Set(),
+              )
+            }
+          >
+            {collapsed.size < groups.length ? (
+              <ChevronsDownUp size={15} />
+            ) : (
+              <ChevronsUpDown size={15} />
+            )}
+          </button>
+        )}
         <button
           disabled={busy || arrangingDisabled}
           onClick={onNewGroup}
@@ -464,7 +514,7 @@ export function ObjectTree({
                 row(item.body)
               ) : (
                 <section
-                  className={`object-group ${selectedGroupId === item.group.id ? 'selected-group' : ''}`}
+                  className={`object-group ${isGroupSelected(item.group.id) ? 'selected-group' : ''}`}
                   data-testid={`group-${item.group.id}`}
                 >
                   {groupHeading(item.group)}

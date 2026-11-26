@@ -755,8 +755,8 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
                           !props.selectedFace &&
                           !['paint', 'extrude', 'offset'].includes(props.tool)
                         ? new THREE.Color(color).lerp(
-                            new THREE.Color(props.selectedGroupId ? '#669ccc' : '#56a58b'),
-                            0.3,
+                            new THREE.Color(props.selectedGroupId ? '#7c5cff' : '#56a58b'),
+                            props.selectedGroupId ? 0.38 : 0.3,
                           )
                         : color,
           side: THREE.DoubleSide,
@@ -833,7 +833,7 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
                               : '#9865b4'
                             : selected
                               ? props.selectedGroupId
-                                ? '#356eab'
+                                ? '#4f2cc9'
                                 : '#237b65'
                               : body.locked
                                 ? '#637168'
@@ -1352,14 +1352,14 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       if (!reuseMove) {
         const material = new THREE.MeshStandardMaterial({
           forceSinglePass: true,
-          color: current().selectedGroupId ? '#447ead' : '#3b967a',
+          color: current().selectedGroupId ? '#7c5cff' : '#3b967a',
           transparent: true,
-          opacity: 0.3,
+          opacity: 0.32,
           side: THREE.DoubleSide,
           depthWrite: false,
         });
         const edgeMaterial = new THREE.LineBasicMaterial({
-          color: current().selectedGroupId ? '#356eab' : '#17755d',
+          color: current().selectedGroupId ? '#4f2cc9' : '#17755d',
           depthTest: false,
         });
         for (const id of selectedIds) {

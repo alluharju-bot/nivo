@@ -5460,7 +5460,14 @@ p {
 }
 .model-browser .object-group.selected-group > .object-group-heading,
 .model-browser .guide-list .selected {
-  background: #dceaf580;
+  background: #7c5cff26;
+  box-shadow: inset 0 0 0 1px #6a48e080;
+  color: #2c1a6e;
+}
+.model-browser .object-group.selected-group .object-select.selected {
+  background: #7c5cff22;
+  box-shadow: inset 0 0 0 1px #6a48e066;
+  color: #2c1a6e;
 }
 .model-browser .object-group-children,
 .model-browser .dimension-list > div,

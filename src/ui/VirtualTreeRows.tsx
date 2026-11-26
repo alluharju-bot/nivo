@@ -31,10 +31,18 @@ export function VirtualTreeRows<T>({
       observer.disconnect();
     };
   }, []);
+  const lastScrolledKey = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (!activeKey || !host.current) return;
+    if (!activeKey || !host.current) {
+      lastScrolledKey.current = undefined;
+      return;
+    }
+    // Only auto-scroll when the active selection actually changes; never yank
+    // scrollTop when the user collapses or expands another folder in the list.
+    if (lastScrolledKey.current === activeKey) return;
     const index = items.findIndex((item) => itemKey(item) === activeKey);
     if (index < 0) return;
+    lastScrolledKey.current = activeKey;
     const top = index * rowHeight;
     const view = host.current;
     if (top < view.scrollTop || top + rowHeight > view.scrollTop + view.clientHeight)

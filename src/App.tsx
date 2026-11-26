@@ -4082,6 +4082,17 @@ export default function App() {
           : 'Kappaleen tiedot päivitetty.',
     );
     if (success && (patch.locked !== undefined || patch.hidden !== undefined)) {
+      if (patch.hidden === true) {
+        const hiddenSet = new Set(ids);
+        const remaining = selectedIds.filter((id) => !hiddenSet.has(id));
+        setSelectedIds(remaining);
+        setSelected((old) => (old && !hiddenSet.has(old) ? old : remaining[0]));
+        if (selectedFace && hiddenSet.has(selectedFace.split(':')[0])) setSelectedFace(undefined);
+        if (!remaining.length) {
+          setSelectedGroupId(undefined);
+          setMultiSelect(false);
+        }
+      }
       resetGesture();
       setAwaitingStart(true);
     }
@@ -4112,6 +4123,14 @@ export default function App() {
     };
     if (!newlyHidden(project, next).size) return;
     if (await editor.transact(next, 'Valinta piilotettu. Shift+H palauttaa viimeksi piilotetut.')) {
+      setSelected(undefined);
+      setSelectedIds([]);
+      setSelectedGroupId(undefined);
+      setSelectedFace(undefined);
+      setSelectedGuideIds([]);
+      setSelectedDimensionIds([]);
+      setSelectedMarkupIds([]);
+      setMultiSelect(false);
       resetGesture();
       setAwaitingStart(true);
     }
@@ -4198,6 +4217,22 @@ export default function App() {
           'Ryhmän tiedot päivitetty.',
         )
       ) {
+        if (patch.hidden === true) {
+          const hiddenBodyIds = new Set(groupBodies(project, id).map((b) => b.id));
+          const remaining = selectedIds.filter((bodyId) => !hiddenBodyIds.has(bodyId));
+          setSelectedIds(remaining);
+          setSelected((old) => (old && !hiddenBodyIds.has(old) ? old : remaining[0]));
+          if (selectedFace && hiddenBodyIds.has(selectedFace.split(':')[0]))
+            setSelectedFace(undefined);
+          if (
+            selectedGroupId === id ||
+            (selectedGroupId && groupContains(project.groups, id, selectedGroupId)) ||
+            !remaining.length
+          ) {
+            setSelectedGroupId(undefined);
+          }
+          if (!remaining.length) setMultiSelect(false);
+        }
         resetGesture();
         setAwaitingStart(true);
       }
@@ -5055,7 +5090,7 @@ export default function App() {
           if (additive) setSelectedGroupId(undefined);
         }
       }}
-      onSelectRange={(range) => {
+      onSelectRange={(range, additive) => {
         if (busy) return;
         if (alignmentDraft) {
           const id = range.find((id) => !alignmentDraft.ids.includes(id));
@@ -5093,12 +5128,12 @@ export default function App() {
           }
           return;
         }
-        const ids = [...new Set([...selectedIds, ...range])];
+        const ids = additive ? [...new Set([...selectedIds, ...range])] : [...new Set(range)];
         resetGesture();
         setOpenedAssembly(undefined);
         setSelectedGroupId(undefined);
         setSelectedIds(ids);
-        setSelected(range.at(-1));
+        setSelected(ids.at(-1));
         setSelectedFace(undefined);
         setAwaitingStart(true);
         if (tool === 'rotate') startRotation(ids);
@@ -5108,7 +5143,7 @@ export default function App() {
         const part = project.bodies.find((b) => b.id === id);
         if (part) setCameraCommand({ id: performance.now(), type: 'fit', ids: [id], locate: true });
       }}
-      onSelectGroup={(id) => {
+      onSelectGroup={(id, additive) => {
         if (alignmentDraft) {
           const target = groupBodies(project, id).find((b) => !alignmentDraft.ids.includes(b.id));
           if (target) select(target.id);
@@ -5124,13 +5159,31 @@ export default function App() {
           return;
         }
         if (tool === 'boolean') {
-          ids.forEach((id) => toggleBoolean(id));
+          ids.forEach((bodyId) => toggleBoolean(bodyId));
+          return;
+        }
+        const extend = additive || multiSelect;
+        if (extend) {
+          const allSelected = ids.length > 0 && ids.every((bodyId) => selectedIdSet.has(bodyId));
+          const nextIds = allSelected
+            ? selectedIds.filter((bodyId) => !ids.includes(bodyId))
+            : [...new Set([...selectedIds, ...ids])];
+          resetGesture();
+          setSelectedIds(nextIds);
+          setSelected(nextIds.at(-1));
+          setSelectedFace(undefined);
+          // Clear single-group focus when combining multiple groups so hide/move/delete apply to all selected items.
+          setSelectedGroupId(nextIds.length === ids.length && !allSelected ? id : undefined);
+          setAwaitingStart(true);
+          if (!nextIds.length) setTool('select');
+          else if (tool === 'rotate') startRotation(nextIds);
+          if (nextIds.length && tool === 'scale') startScaling(nextIds);
           return;
         }
         select(ids[0], undefined, false, true);
         setSelectedIds(ids);
         setSelectedGroupId(id);
-        setMultiSelect(project.groups.find((g) => g.id === id)?.kind !== 'assembly');
+        setMultiSelect(false);
         if (!ids.length) {
           resetGesture();
           setTool('select');
