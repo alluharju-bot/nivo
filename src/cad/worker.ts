@@ -27,7 +27,7 @@ import {
   mergePlanarBodies,
 } from './operations';
 import { measureFaceSpan } from './measurement';
-import { rotateBodies } from './transforms';
+import { mirrorBodies, rotateBodies } from './transforms';
 import { detailEdges, removeEdgeTreatment } from './details';
 import { instantiateComponents } from './components';
 import { addSurfaceRegions, removeSurfaceFaces } from './surfaces';
@@ -140,6 +140,8 @@ self.onmessage = (event: MessageEvent<CadRequest & { id: number }>) => {
           request.angle,
           cache,
         );
+      else if (request.type === 'mirror')
+        reply.result = mirrorBodies(request.bodies, request.pivot, request.axis, cache);
       else if (request.type === 'face-span')
         reply.result =
           request.body.feature.type === 'mesh'

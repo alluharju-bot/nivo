@@ -4,10 +4,19 @@ import init from 'replicad-opencascadejs';
 import { setOC, measureVolume } from 'replicad';
 import { makeBody, freshProject, parseProject, dimensionValue, type Guide } from '../model/project';
 import { addOverallDimensions } from '../model/dimensions';
-import { rotateBodies } from './transforms';
+import { mirrorBodies, rotateBodies } from './transforms';
 import { createShape, meshBody } from './kernel';
 import { resolveAnchor, guidePoints } from '../model/guides';
-import { applyRotation, moveToOrigin, rotatePoint, bodyVisible } from '../model/transforms';
+import {
+  applyMirror,
+  applyRotation,
+  mirrorMatrix,
+  mirrorPoint,
+  moveToOrigin,
+  rotatePoint,
+  bodyVisible,
+} from '../model/transforms';
+import { meshBody as importedMeshBody, transformMesh } from '../exchange/mesh';
 import { Vector3 } from 'three';
 import { textureFrameMatrix } from '../render/materials';
 import { defaultAppearance } from '../model/materials';
@@ -176,5 +185,82 @@ describe('rigid transforms and object organization', () => {
     expect(roundtrip).toEqual(project);
     expect(bodyVisible(roundtrip.bodies[0], roundtrip.groups)).toBe(false);
     expect(() => parseProject(JSON.stringify({ ...project, groups: [] }))).toThrow();
+  });
+
+  it('mirrors CAD solids, asymmetric B-Reps, and imported meshes across X/Y/Z with outward normals and positive volume', () => {
+    // 1. Asymmetric multi-body group mirrored along X across its combined center
+    const left = makeBody(100, 60, 20, [0, 0, 0]);
+    const right = makeBody(40, 60, 20, [160, 0, 0]);
+    const pivot: [number, number, number] = [100, 30, 10];
+    const mirroredPair = mirrorBodies([left, right], pivot, 'x');
+    expect(mirroredPair[0].origin[0]).toBeCloseTo(100, 6);
+    expect(mirroredPair[1].origin[0]).toBeCloseTo(0, 6);
+    // Double mirror restores original geometry exactly
+    const restoredPair = mirrorBodies(mirroredPair, pivot, 'x');
+    expect(restoredPair[0].origin[0]).toBeCloseTo(0, 6);
+    expect(restoredPair[1].origin[0]).toBeCloseTo(160, 6);
+
+    // 2. Asymmetric rotated B-Rep mirrored across Y preserves exact volume & outward normals
+    const rotated = rotateBodies(
+      [makeBody(100, 40, 20, [10, 20, 0])],
+      [10, 20, 0],
+      [0, 0, 1],
+      30,
+    )[0];
+    const beforeShape = createShape(rotated);
+    const beforeMesh = meshBody(rotated, beforeShape);
+    beforeShape.delete();
+    const mirroredBrep = mirrorBodies([rotated], [50, 50, 10], 'y')[0];
+    const afterShape = createShape(mirroredBrep);
+    expect(measureVolume(afterShape.asShape3D())).toBeCloseTo(80000, 4);
+    const afterMesh = meshBody(mirroredBrep, afterShape);
+    afterShape.delete();
+    expect(afterMesh.volume).toBeCloseTo(80000, 3);
+    for (const v of beforeMesh.verticesCAD) {
+      const expected = mirrorPoint(v.point, [50, 50, 10], 'y');
+      resolveAnchor([mirroredBrep], v.anchor)!.forEach((n, i) =>
+        expect(n).toBeCloseTo(expected[i], 5),
+      );
+    }
+
+    // 3. Imported triangle mesh preserves positive signed volume (outward winding!) after reflection
+    const tetra: ReturnType<typeof makeBody> = {
+      ...makeBody(10, 10, 10, [0, 0, 0]),
+      feature: {
+        type: 'mesh',
+        solid: true,
+        width: 10,
+        depth: 10,
+        height: 10,
+        vertices: [0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10],
+        // Outward-facing CCW triangles
+        triangles: [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3],
+      },
+    };
+    const mirroredMeshBody = transformMesh(tetra, mirrorMatrix([5, 5, 5], 'x'));
+    const computedMesh = importedMeshBody(mirroredMeshBody);
+    // Signed volume check directly on triangles to confirm triangle winding was flipped outward!
+    let signedVol = 0;
+    const va = new Vector3(),
+      vb = new Vector3(),
+      vc = new Vector3();
+    for (let i = 0; i < computedMesh.triangles.length; i += 3) {
+      va.fromArray(computedMesh.vertices, computedMesh.triangles[i] * 3);
+      vb.fromArray(computedMesh.vertices, computedMesh.triangles[i + 1] * 3);
+      vc.fromArray(computedMesh.vertices, computedMesh.triangles[i + 2] * 3);
+      signedVol += va.dot(vb.clone().cross(vc)) / 6;
+    }
+    expect(signedVol).toBeGreaterThan(160);
+    expect(signedVol).toBeCloseTo(1000 / 6, 3);
+
+    // 4. applyMirror updates project bodies & rejects locked bodies
+    const proj = applyMirror(
+      { ...freshProject(), bodies: [left, right] },
+      mirroredPair,
+      pivot,
+      'x',
+    );
+    expect(proj.bodies[0].origin[0]).toBeCloseTo(100, 6);
+    expect(() => mirrorBodies([{ ...left, locked: true }], pivot, 'x')).toThrow(/kiinnitetty/);
   });
 });

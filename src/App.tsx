@@ -60,7 +60,7 @@ import {
   type Scaling,
 } from './model/scaling';
 import { ScalingPanel } from './ui/ScalingPanel';
-import { Scaling as ScalingIcon, Repeat2 } from 'lucide-react';
+import { Scaling as ScalingIcon, Repeat2, FlipHorizontal2 } from 'lucide-react';
 import { guideForTool } from './ui/guides/catalog';
 import { useMeasureMemory } from './ui/useMeasureMemory';
 import { GuideBoundary } from './ui/guides/GuideBoundary';
@@ -284,7 +284,9 @@ import {
   bodiesCenter,
   rotationAngle,
   applyRotation,
+  applyMirror,
   requireMovable,
+  type MirrorAxis,
   type Rotation,
 } from './model/transforms';
 import { RotationPanel } from './ui/RotationPanel';
@@ -4052,6 +4054,46 @@ export default function App() {
       'Kopioi valinta: tartu osan kulmaan tai anna siirtymä. Enter hyväksyy, Esc peruu.',
     );
   };
+  const mirrorSelected = async (axis: MirrorAxis, copy = false) => {
+    const ids = selectedIds.length ? selectedIds : selected ? [selected] : [];
+    const parts = project.bodies.filter((b) => ids.includes(b.id));
+    if (!parts.length) {
+      editor.setMessage('Valitse ensin peilattava osa tai ryhmä.');
+      return;
+    }
+    try {
+      requireMovable(parts, project.groups);
+      const pivot = bodiesCenter(parts);
+      const axisLabel = axis.toUpperCase();
+      let resultIds = ids,
+        resultGroup = selectedGroupId;
+      const success = await editor.transact(
+        async () => {
+          const base = copy
+            ? translateSelection(project, ids, [0, 0, 0], true, selectedGroupId)
+            : { project, ids, groupId: selectedGroupId };
+          resultIds = base.ids;
+          resultGroup = base.groupId;
+          const results = await editor.cad.mirror(
+            base.project.bodies.filter((b) => base.ids.includes(b.id)),
+            pivot,
+            axis,
+          );
+          return applyMirror(base.project, results, pivot, axis);
+        },
+        copy
+          ? `Peilattu kopio (${axisLabel}) · ${parts.length} osaa`
+          : `Valinta peilattu ${axisLabel}-suunnassa.`,
+      );
+      if (success) {
+        finishOperation(resultIds[0]);
+        setSelectedIds(resultIds);
+        setSelectedGroupId(resultGroup);
+      }
+    } catch (error) {
+      editor.setError((error as Error).message);
+    }
+  };
   const patchBodies = async (ids: string[], patch: Partial<Body>) => {
     if (busy) return;
     const success = await editor.transact(
@@ -6098,6 +6140,24 @@ export default function App() {
                 reason: movementBlocked,
                 disabled: busy || !body,
               },
+              {
+                label: 'Peilaa X (vasen ↔ oikea)',
+                run: () => void mirrorSelected('x'),
+                reason: movementBlocked,
+                disabled: busy || !body,
+              },
+              {
+                label: 'Peilaa Y (etu ↔ taka)',
+                run: () => void mirrorSelected('y'),
+                reason: movementBlocked,
+                disabled: busy || !body,
+              },
+              {
+                label: 'Peilaa Z (ylä ↔ ala)',
+                run: () => void mirrorSelected('z'),
+                reason: movementBlocked,
+                disabled: busy || !body,
+              },
               ...(body && featureIsSolid(body.feature)
                 ? [
                     { label: 'Cut / Join', run: () => begin('boolean'), disabled: busy },
@@ -6602,6 +6662,31 @@ export default function App() {
             : undefined,
       run: openAlignment,
     },
+    ...(
+      [
+        { axis: 'x' as const, label: 'Peilaa X (vasen ↔ oikea)', copy: false },
+        { axis: 'y' as const, label: 'Peilaa Y (etu ↔ taka)', copy: false },
+        { axis: 'z' as const, label: 'Peilaa Z (ylä ↔ ala)', copy: false },
+        { axis: 'x' as const, label: 'Peilaa kopiona · X', copy: true },
+        { axis: 'y' as const, label: 'Peilaa kopiona · Y', copy: true },
+        { axis: 'z' as const, label: 'Peilaa kopiona · Z', copy: true },
+      ] as const
+    ).map((m) => ({
+      id: `mirror-${m.axis}${m.copy ? '-copy' : ''}`,
+      label: m.label,
+      group: 'Muokkaa',
+      keywords: 'peilaa peilaus mirror flip käännä kätisyys ovi kopio',
+      reason: !selectedIds.length
+        ? 'Valitse peilattavat osat.'
+        : movementBlocked
+          ? movementBlocked
+          : busy
+            ? 'Odota laskentaa.'
+            : animation.open || motion.open
+              ? 'Palaa mallinnustilaan.'
+              : undefined,
+      run: () => void mirrorSelected(m.axis, m.copy),
+    })),
     {
       id: 'revolve',
       label: 'Pyöräytä',
@@ -11008,6 +11093,35 @@ export default function App() {
                               disabled={busy || !!movementBlocked}
                             >
                               <ScalingIcon size={15} /> Skaalaa
+                            </button>
+                          </div>
+                          <div
+                            className="selection-actions object-quick-actions"
+                            aria-label="Peilaus"
+                          >
+                            <button
+                              aria-label="Peilaa X-suunnassa"
+                              title="Peilaa valinta X-suunnassa (vasen ↔ oikea)"
+                              onClick={() => void mirrorSelected('x')}
+                              disabled={busy || !!movementBlocked}
+                            >
+                              <FlipHorizontal2 size={15} /> Peilaa X
+                            </button>
+                            <button
+                              aria-label="Peilaa Y-suunnassa"
+                              title="Peilaa valinta Y-suunnassa (etu ↔ taka)"
+                              onClick={() => void mirrorSelected('y')}
+                              disabled={busy || !!movementBlocked}
+                            >
+                              <FlipHorizontal2 size={15} /> Peilaa Y
+                            </button>
+                            <button
+                              aria-label="Peilaa Z-suunnassa"
+                              title="Peilaa valinta Z-suunnassa (ylä ↔ ala)"
+                              onClick={() => void mirrorSelected('z')}
+                              disabled={busy || !!movementBlocked}
+                            >
+                              <FlipHorizontal2 size={15} /> Peilaa Z
                             </button>
                           </div>
                         </>

@@ -149,7 +149,126 @@ def orient_light(obj, position, target):
         direction = Vector((0.0, 0.0, -1.0))
     else:
         direction.normalize()
-    obj.rotation_euler = direction.to_track_quat('-Z', 'Y').to_euler()
+    quat = direction.to_track_quat('-Z', 'Y')
+    if obj.rotation_mode == 'QUATERNION':
+        obj.rotation_quaternion = quat
+    else:
+        obj.rotation_euler = quat.to_euler()
+
+
+def camera_quat(position, target):
+    pos = Vector(position)
+    tgt = Vector(target)
+    direction = tgt - pos
+    if direction.length < 1e-6:
+        direction = Vector((0.0, 0.0, -1.0))
+    else:
+        direction.normalize()
+    return direction.to_track_quat('-Z', 'Y')
+
+
+def upgrade_architectural_glass():
+    """Bypass Cycles shadow rays on transmissive glass materials so sunlight and
+    interior lights pass cleanly without caustic noise while camera/reflection
+    rays preserve full physical refraction and reflections."""
+    upgraded = 0
+    for mat in bpy.data.materials:
+        if not getattr(mat, 'use_nodes', False) or not mat.node_tree:
+            continue
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+        mat_out = next((n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL'), None)
+        if not bsdf or not mat_out:
+            continue
+        trans_inp = bsdf.inputs.get('Transmission Weight') or bsdf.inputs.get('Transmission')
+        if not trans_inp:
+            continue
+        if not trans_inp.is_linked and float(trans_inp.default_value) <= 0.3:
+            continue
+        # Only patch if Principled BSDF directly drives Surface output (avoid double-patching)
+        surf_in = mat_out.inputs.get('Surface')
+        if not surf_in or not surf_in.is_linked:
+            continue
+        if surf_in.links[0].from_node != bsdf:
+            continue
+
+        lp = nt.nodes.new('ShaderNodeLightPath')
+        transp = nt.nodes.new('ShaderNodeBsdfTransparent')
+        mix = nt.nodes.new('ShaderNodeMixShader')
+
+        # Gently tint shadow transparency toward base color so dark glass keeps a soft tint
+        base_inp = bsdf.inputs.get('Base Color')
+        if base_inp and not base_inp.is_linked:
+            bc = base_inp.default_value
+            transp.inputs['Color'].default_value = (
+                0.35 + 0.65 * float(bc[0]),
+                0.35 + 0.65 * float(bc[1]),
+                0.35 + 0.65 * float(bc[2]),
+                1.0,
+            )
+        else:
+            transp.inputs['Color'].default_value = (0.95, 0.95, 0.95, 1.0)
+
+        nt.links.remove(surf_in.links[0])
+        nt.links.new(lp.outputs['Is Shadow Ray'], mix.inputs['Fac'])
+        nt.links.new(bsdf.outputs['BSDF'], mix.inputs[1])
+        nt.links.new(transp.outputs['BSDF'], mix.inputs[2])
+        nt.links.new(mix.outputs['Shader'], surf_in)
+        upgraded += 1
+    return upgraded
+
+
+def setup_compositor_bloom(scene, enabled):
+    if not enabled:
+        if hasattr(scene, 'compositing_node_group'):
+            scene.compositing_node_group = None
+        return False
+    # Blender 5.0+ uses scene.compositing_node_group + socket-based CompositorNodeGlare
+    if hasattr(scene, 'compositing_node_group'):
+        nt = bpy.data.node_groups.new('NivoBloomCompositor', 'CompositorNodeTree')
+        scene.compositing_node_group = nt
+        nt.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
+        rl = nt.nodes.new('CompositorNodeRLayers')
+        gl = nt.nodes.new('CompositorNodeGlare')
+        go = nt.nodes.new('NodeGroupOutput')
+        for name, val in [
+            ('Type', 'Fog Glow'),
+            ('Quality', 'High'),
+            ('Threshold', 1.8),
+            ('Strength', 0.22),
+            ('Size', 0.6),
+            ('Smoothness', 0.2),
+        ]:
+            if name in gl.inputs:
+                try:
+                    gl.inputs[name].default_value = val
+                except Exception:
+                    pass
+        nt.links.new(rl.outputs['Image'], gl.inputs['Image'])
+        nt.links.new(gl.outputs['Image'], go.inputs['Image'])
+        return True
+    # Blender 4.x fallback
+    if hasattr(scene, 'use_nodes'):
+        scene.use_nodes = True
+        nt = scene.node_tree
+        nt.nodes.clear()
+        rl = nt.nodes.new('CompositorNodeRLayers')
+        gl = nt.nodes.new('CompositorNodeGlare')
+        comp = nt.nodes.new('CompositorNodeComposite')
+        if hasattr(gl, 'glare_type'):
+            gl.glare_type = 'FOG_GLOW'
+        if hasattr(gl, 'quality'):
+            gl.quality = 'HIGH'
+        if hasattr(gl, 'mix'):
+            gl.mix = -0.78
+        if hasattr(gl, 'threshold'):
+            gl.threshold = 1.8
+        if hasattr(gl, 'size'):
+            gl.size = 7
+        nt.links.new(rl.outputs['Image'], gl.inputs['Image'])
+        nt.links.new(gl.outputs['Image'], comp.inputs['Image'])
+        return True
+    return False
 
 
 def setup_lights_and_floor(scene, lighting):
@@ -257,6 +376,12 @@ def configure_cycles(scene, job, backend):
         scene.cycles.caustics_refractive = False
     if hasattr(scene.cycles, 'blur_glossy'):
         scene.cycles.blur_glossy = 1.0
+    if bool(job.get('fastGi', False)) and hasattr(scene.cycles, 'use_fast_gi'):
+        scene.cycles.use_fast_gi = True
+        if hasattr(scene.cycles, 'ao_bounces_render'):
+            scene.cycles.ao_bounces_render = 2
+        if hasattr(scene.cycles, 'ao_bounces'):
+            scene.cycles.ao_bounces = 2
     scene.cycles.sample_clamp_indirect = 10.0
 
     denoise = bool(job.get('denoise', True))
@@ -278,17 +403,34 @@ def configure_cycles(scene, job, backend):
         if hasattr(scene.cycles, 'denoising_use_gpu'):
             scene.cycles.denoising_use_gpu = backend != 'CPU'
 
-    # Color management matching Nivo's filmic / ACES tone mapping + linear exposure
+    # Color management matching Nivo's filmic / AgX tone mapping + linear exposure
     exposure = max(1e-4, float(job.get('exposure', 1.0)))
     scene.view_settings.exposure = math.log2(exposure)
     scene.view_settings.gamma = 1.0
-    preferred_vt = 'AgX' if job.get('look') == 'filmic' else 'AgX'
-    for candidate in [preferred_vt, 'AgX', 'Filmic', 'Standard']:
+    chosen_vt = 'Standard'
+    for candidate in ['AgX', 'Filmic', 'Standard']:
         try:
             scene.view_settings.view_transform = candidate
+            chosen_vt = candidate
             break
         except Exception:
             continue
+    if chosen_vt == 'AgX' and bool(job.get('agxContrast', True)):
+        for look_candidate in ['AgX - Medium High Contrast', 'AgX - Base Contrast', 'None']:
+            try:
+                scene.view_settings.look = look_candidate
+                break
+            except Exception:
+                continue
+
+    if hasattr(scene.render, 'motion_blur_shutter'):
+        scene.render.motion_blur_shutter = float(job.get('motionBlurShutter', 0.4))
+    if hasattr(scene.render, 'motion_blur_position'):
+        try:
+            scene.render.motion_blur_position = 'CENTER'
+        except Exception:
+            pass
+    scene.render.use_motion_blur = False
 
     scene.render.resolution_x = int(job['width'])
     scene.render.resolution_y = int(job['height'])
@@ -411,13 +553,14 @@ def pack_png_zip(frame_paths, job, out_zip):
 
 def run_job(job_dir):
     job_path = Path(job_dir) / 'job.json'
-    glb_path = Path(job_dir) / 'scene.glb'
     frames_dir = Path(job_dir) / 'frames'
     frames_dir.mkdir(exist_ok=True)
     preview_jpg = str(Path(job_dir) / 'preview.jpg')
 
     with open(job_path, 'r', encoding='utf-8') as f:
         job = json.load(f)
+
+    glb_path = Path(job.get('glbPath') or (Path(job_dir) / 'scene.glb'))
 
     # Clear default startup cube/light/camera
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -441,6 +584,12 @@ def run_job(job_dir):
     scene.frame_start = 0
     bpy.ops.import_scene.gltf(filepath=str(glb_path))
 
+    arch_glass_count = 0
+    if bool(job.get('archGlass', True)):
+        arch_glass_count = upgrade_architectural_glass()
+
+    bloom_active = setup_compositor_bloom(scene, bool(job.get('bloom', True)))
+
     # Build exact Nivo lighting & studio environment
     lighting = job.get('lighting', {})
     setup_world(scene, lighting, job.get('hdriPath'))
@@ -454,8 +603,13 @@ def run_job(job_dir):
     cam_data.clip_start = 0.01
     cam_data.clip_end = 10000.0
     cam_obj = bpy.data.objects.new('NivoCamera', cam_data)
+    cam_obj.rotation_mode = 'QUATERNION'
     scene.collection.objects.link(cam_obj)
     scene.camera = cam_obj
+
+    use_motion_blur = bool(job.get('motionBlur', False))
+    use_dof = bool(job.get('dof', False))
+    dof_fstop = max(1.0, min(32.0, float(job.get('dofFstop', 4.0))))
 
     frames = job['frames']
     total_frames = len(frames)
@@ -493,13 +647,54 @@ def run_job(job_dir):
         exact_frame = t * fps
         whole = int(math.floor(exact_frame))
         sub = exact_frame - whole
-        scene.frame_set(whole, subframe=sub)
 
         # Update camera pose (Nivo mm -> Blender m, Z-up)
         pos = Vector(fr['camera']['position']) * 0.001
         tgt = Vector(fr['camera']['target']) * 0.001
+        quat = camera_quat(pos, tgt)
         cam_data.lens = float(fr['camera']['focalLength'])
-        orient_light(cam_obj, pos, tgt)
+
+        if use_dof:
+            cam_data.dof.use_dof = True
+            cam_data.dof.focus_distance = max(0.05, (tgt - pos).length)
+            cam_data.dof.aperture_fstop = dof_fstop
+        else:
+            cam_data.dof.use_dof = False
+
+        prev_cam = fr.get('prevCamera') if use_motion_blur else None
+        next_cam = fr.get('nextCamera') if use_motion_blur else None
+        cam_obj.animation_data_clear()
+        if prev_cam and next_cam:
+            p_prev = Vector(prev_cam['position']) * 0.001
+            q_prev = camera_quat(p_prev, Vector(prev_cam['target']) * 0.001)
+            if q_prev.dot(quat) < 0.0:
+                q_prev.negate()
+            p_next = Vector(next_cam['position']) * 0.001
+            q_next = camera_quat(p_next, Vector(next_cam['target']) * 0.001)
+            if q_next.dot(quat) < 0.0:
+                q_next.negate()
+
+            cam_obj.location = p_prev
+            cam_obj.rotation_quaternion = q_prev
+            cam_obj.keyframe_insert(data_path='location', frame=exact_frame - 0.5)
+            cam_obj.keyframe_insert(data_path='rotation_quaternion', frame=exact_frame - 0.5)
+
+            cam_obj.location = pos
+            cam_obj.rotation_quaternion = quat
+            cam_obj.keyframe_insert(data_path='location', frame=exact_frame)
+            cam_obj.keyframe_insert(data_path='rotation_quaternion', frame=exact_frame)
+
+            cam_obj.location = p_next
+            cam_obj.rotation_quaternion = q_next
+            cam_obj.keyframe_insert(data_path='location', frame=exact_frame + 0.5)
+            cam_obj.keyframe_insert(data_path='rotation_quaternion', frame=exact_frame + 0.5)
+            scene.render.use_motion_blur = True
+        else:
+            scene.render.use_motion_blur = False
+            cam_obj.location = pos
+            cam_obj.rotation_quaternion = quat
+
+        scene.frame_set(whole, subframe=sub)
 
         # Update any animated part-attached spotlights
         light_mats = fr.get('lightMatrices') or {}
@@ -619,6 +814,12 @@ def run_job(job_dir):
             'height': int(job['height']),
             'samples': int(job.get('samples', 128)),
             'bounces': int(job.get('bounces', 8)),
+            'archGlassMaterials': arch_glass_count,
+            'bloom': bloom_active,
+            'fastGi': bool(job.get('fastGi', False)),
+            'motionBlur': use_motion_blur,
+            'dof': use_dof,
+            'agxLook': scene.view_settings.look,
             'totalFrames': total_frames,
             'computedFrames': computed_frames,
             'reusedFrames': reused_frames,

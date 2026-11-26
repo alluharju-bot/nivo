@@ -3,6 +3,7 @@ import {
   Group,
   Line,
   LineBasicMaterial,
+  LineDashedMaterial,
   Points,
   PointsMaterial,
   Vector3,
@@ -186,24 +187,50 @@ export function createCameraRoute(
         markers.set(key.id, marker);
         group.add(marker);
       }
-      const path: Vector3[] = [];
+      const cutPairs: Vector3[] = [];
+      let currentRun: Vector3[] = [];
+      const flushRun = () => {
+        if (currentRun.length >= 2) {
+          group.add(
+            new Line(
+              new BufferGeometry().setFromPoints(currentRun),
+              new LineBasicMaterial({ color: '#218f9c' }),
+            ),
+          );
+        }
+        currentRun = [];
+      };
       track.keys.forEach((k, i) => {
         const next = track.keys[i + 1];
         if (!next) return;
+        if (k.interpolation === 'cut') {
+          flushRun();
+          cutPairs.push(new Vector3(...k.position), new Vector3(...next.position));
+          return;
+        }
         for (let s = 0; s <= 24; s++) {
           const pose = evaluateCamera(
             track,
             k.time + k.hold + ((next.time - k.time - k.hold) * s) / 24,
           )!;
-          path.push(new Vector3(...pose.position));
+          currentRun.push(new Vector3(...pose.position));
         }
       });
-      group.add(
-        new Line(
-          new BufferGeometry().setFromPoints(path),
-          new LineBasicMaterial({ color: '#218f9c' }),
-        ),
-      );
+      flushRun();
+      if (cutPairs.length >= 2) {
+        const cutLines = new LineSegments(
+          new BufferGeometry().setFromPoints(cutPairs),
+          new LineDashedMaterial({
+            color: '#9aa5b1',
+            dashSize: 140,
+            gapSize: 120,
+            transparent: true,
+            opacity: 0.75,
+          }),
+        );
+        cutLines.computeLineDistances();
+        group.add(cutLines);
+      }
       group.add(
         new Points(
           new BufferGeometry().setFromPoints(track.keys.map((k) => new Vector3(...k.position))),

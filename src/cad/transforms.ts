@@ -3,7 +3,14 @@ import { transformCutProfiles } from './cutProfiles';
 import { Quaternion, Vector3 } from 'three';
 import { bodySchema, type Body, type Vec3 } from '../model/project';
 import { add, sub, unit } from '../model/geometry';
-import { requireMovable, rotatePoint } from '../model/transforms';
+import {
+  mirrorAxisIndex,
+  mirrorPoint,
+  mirrorVector,
+  requireMovable,
+  rotatePoint,
+  type MirrorAxis,
+} from '../model/transforms';
 import { bodyFromShape, createShape } from './kernel';
 import { shapeVertexReferences } from './vertexReferences';
 import { rotateMesh } from './rotateMesh';
@@ -143,6 +150,113 @@ export function rotateBodies(
       return result;
     } finally {
       rotated.delete();
+      shape.delete();
+    }
+  });
+}
+
+const mirrorPlanes = { x: 'YZ', y: 'XZ', z: 'XY' } as const;
+
+/** Mirror exact BRep geometry across the axis plane passing through pivot,
+ * preserving outward face orientation, volume, face materials, and vertex anchors. */
+export function mirrorBodies(
+  bodies: Body[],
+  pivot: Vec3,
+  axis: MirrorAxis,
+  cache?: TransformCache,
+): Body[] {
+  requireMovable(bodies);
+  if (!pivot.every(Number.isFinite) || !['x', 'y', 'z'].includes(axis))
+    throw new Error('Tarkista peilauspiste ja akseli.');
+  const plane = mirrorPlanes[axis];
+  const idx = mirrorAxisIndex(axis);
+  return bodies.map((body) => {
+    if (
+      body.feature.type === 'rectangle-extrusion' &&
+      !body.faceMaterials &&
+      !body.edgeTreatment &&
+      !body.curve
+    ) {
+      const size: Vec3 = [body.feature.width, body.feature.depth, body.feature.height];
+      const nextOrigin = [...body.origin] as Vec3;
+      nextOrigin[idx] = 2 * pivot[idx] - (body.origin[idx] + size[idx]);
+      const local = (p: Vec3) => sub(mirrorPoint(add(body.origin, p), pivot, axis), nextOrigin);
+      const result = bodySchema.parse({
+        ...body,
+        origin: nextOrigin,
+        component: body.component
+          ? { ...body.component, offset: local(body.component.offset) }
+          : undefined,
+        textureFrame: {
+          rotation: body.textureFrame?.rotation ?? [0, 0, 0, 1],
+          offset: local(body.textureFrame?.offset ?? [0, 0, 0]),
+        },
+        vertexRefs: body.vertexRefs
+          ? Object.fromEntries(Object.entries(body.vertexRefs).map(([key, p]) => [key, local(p)]))
+          : undefined,
+      });
+      result.quantityBasis = transformQuantityBasis(body, result, (v) => mirrorVector(v, axis));
+      return result;
+    }
+
+    const shape = cache?.shape(body) ?? createShape(body);
+    const mirrored = shape.clone().mirror(plane, pivot);
+    try {
+      const next = bodyFromShape(body, mirrored, []);
+      const previous = cache?.get(body);
+      const references = [
+        ...(previous
+          ? previous.mesh.verticesCAD.map((v) => ({ key: v.anchor.key, point: v.point }))
+          : shapeVertexReferences(body, shape)),
+        ...Object.entries(body.vertexRefs ?? {}).map(([key, local]) => ({
+          key,
+          point: add(body.origin, local),
+        })),
+      ];
+      const local = (point: Vec3) => sub(mirrorPoint(point, pivot, axis), next.origin);
+      const result = bodySchema.parse({
+        ...next,
+        faceMaterials: body.faceMaterials,
+        curve: body.curve
+          ? {
+              ...body.curve,
+              points: body.curve.points.map((p) => local(add(body.origin, p))),
+            }
+          : undefined,
+        curveSnaps: body.curveSnaps,
+        component: body.component
+          ? {
+              ...body.component,
+              offset: local(add(body.origin, body.component.offset)),
+            }
+          : undefined,
+        textureFrame: {
+          rotation: body.textureFrame?.rotation ?? [0, 0, 0, 1],
+          offset: local(add(body.origin, body.textureFrame?.offset ?? [0, 0, 0])),
+        },
+        vertexRefs: Object.fromEntries(references.map(({ key, point }) => [key, local(point)])),
+      });
+      const levels = body.feature.type === 'brep' ? body.feature.surfaceLevels : undefined;
+      if (levels)
+        transformSurfaceLevels(
+          body,
+          result,
+          (s) => s.mirror(plane, pivot),
+          mirrorVector(levels.normal, axis),
+        );
+      transformRevolution(
+        body,
+        result,
+        (s) => s.mirror(plane, pivot),
+        (p) => mirrorPoint(p, pivot, axis),
+        (v) => mirrorVector(v, axis),
+      );
+      transformCutProfiles(body, result, (s) => s.mirror(plane, pivot));
+      result.quantityBasis = transformQuantityBasis(body, result, (v) => mirrorVector(v, axis));
+      if (!previous?.mesh.curveStations) cache?.prepare(result, mirrored);
+      return result;
+    } finally {
+      mirrored.delete();
       shape.delete();
     }
   });

@@ -156,6 +156,7 @@ export function transformMesh(body: Body, matrix: Matrix4): Body {
   const offset = new Vector3(...body.origin);
   const p = new Vector3(),
     normal = new Matrix3().getNormalMatrix(matrix);
+  const flipped = matrix.determinant() < 0;
   const vertices: number[] = [],
     normals: number[] = [];
   for (let i = 0; i < f.vertices.length; i += 3) {
@@ -170,6 +171,14 @@ export function transformMesh(body: Body, matrix: Matrix4): Body {
       normals.push(p.x, p.y, p.z);
     }
   }
+  const triangles = flipped ? [...f.triangles] : f.triangles;
+  if (flipped) {
+    for (let i = 0; i < triangles.length; i += 3) {
+      const tmp = triangles[i + 1];
+      triangles[i + 1] = triangles[i + 2];
+      triangles[i + 2] = tmp;
+    }
+  }
   const origin = min as Vec3;
   const local = (point: Vec3) =>
     new Vector3(...point)
@@ -177,7 +186,9 @@ export function transformMesh(body: Body, matrix: Matrix4): Body {
       .applyMatrix4(matrix)
       .sub(new Vector3(...origin))
       .toArray() as Vec3;
-  const rotation = new Quaternion().setFromRotationMatrix(new Matrix4().extractRotation(matrix));
+  const rotation = flipped
+    ? new Quaternion()
+    : new Quaternion().setFromRotationMatrix(new Matrix4().extractRotation(matrix));
   const next = bodySchema.parse({
     ...body,
     origin,
@@ -187,6 +198,7 @@ export function transformMesh(body: Body, matrix: Matrix4): Body {
       depth: max[1] - min[1],
       height: max[2] - min[2],
       vertices: vertices.map((n, i) => n - min[i % 3]),
+      triangles,
       normals: f.normals ? normals : undefined,
     },
     component: body.component

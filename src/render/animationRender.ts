@@ -45,6 +45,11 @@ export type AnimationRenderSettings = {
   renderScale?: number;
   filterGlossy?: number;
   supersample?: 1 | 1.5 | 2;
+  /** Local GPU v2 quality & speed options */
+  bloom?: boolean;
+  fastGi?: boolean;
+  motionBlur?: boolean;
+  dof?: boolean;
 };
 
 /** Compute even internal trace dimensions when tracing lighting at reduced scale. */

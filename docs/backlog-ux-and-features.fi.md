@@ -15,11 +15,11 @@ Kirjattu käyttäjän käytännön mallinnus- ja animaatiotyön pohjalta.
 ## 2. Seuraavat mallinnus- ja kameraparannukset
 
 - [ ] **Mallilistan haku & suodatus:** Hakukenttä listan yläosaan (_nimellä_, _vain piilotetut_, _vain valot_, _vain lukitut_).
-- [ ] **Peilaus (Mirror X / Y / Z):** Yhden klikkauksen peilaus kappaleille ja ryhmille (ovien ja kalusteiden kätisyys).
-- [ ] **Kamerareitin parannukset (`cameraAnimation.ts`):**
-  - **Katkeava siirtymä (`cut`):** Suora leikkaus scenestä toiseen ilman kameraliikettä välistä.
-  - **Tasainen etenemisnopeus:** Kaaripituusparametrisointi, jotta kameran vauhti ei kiihdy/hidastu pisteiden etäisyyksien mukaan.
-  - **Seinätörmäysvaroitus:** Varoitus jos Catmull–Rom-kaarre leikkaa geometrian läpi.
+- [x] **Peilaus (Mirror X / Y / Z):** Yhden klikkauksen peilaus kappaleille ja ryhmille (ovien ja kalusteiden kätisyys), myös peilatut kopiot `Ctrl+K`-komentohaussa.
+- [x] **Kamerareitin parannukset (`cameraAnimation.ts`):**
+  - [x] **Katkeava siirtymä (`cut`):** Suora leikkaus scenestä toiseen ilman kameraliikettä välistä.
+  - [x] **Tasainen etenemisnopeus:** Kaaripituusparametrisointi + 1-klikkauksen `Tasaa siirtymäajat vakiovauhtiin`, jotta kameran vauhti pysyy tasaisena koko reitillä.
+  - [ ] **Seinätörmäysvaroitus:** Varoitus jos Catmull–Rom-kaarre leikkaa geometrian läpi.
 - [ ] **Olemassa olevien ominaisuuksien parempi löydettävyys (UI-selkeytys, Kohta 4):**
   - **Eristä valinta (Isolate)** löytyy nyt nimellä `Eristä valinta` valinnan kontekstitoiminnoista / yläpalkista → tuotava selvemmin myös mallilistan otsikkoon ja pikanäppäimeksi.
   - **Materiaalipipetti** (`P`-työkalussa) → nopeampi suora pikanäppäin/painike.
@@ -33,16 +33,16 @@ Kirjattu käyttäjän käytännön mallinnus- ja animaatiotyön pohjalta.
 
 ### Nopeutus (tavoite: 44 min → ~10–20 min samalla tai paremmalla laadulla)
 
-1. **Architectural Glass -ohitus (`Is Shadow Ray`):** Auringon- ja sisävalo kulkee lasin läpi ilman raskasta kaustista kohinaa, mutta kamera ja heijastukset näkevät aidon taittuvan lasin. Sisätiloissa valtava parannus sekä puhtauteen että nopeuteen.
-2. **Fast GI -kimmokkeet (valinnainen):** Ensimmäiset 2–3 kimmoketta täysin fysikaalisesti, syvemmät nurkkakimmokkeet nopealla approksimaatiolla (~1,5×–2× nopeampi).
-3. **Suorakulmaiset LED-listat Cycles `AREA`-valoiksi:** Korvaa monikolmioisten LED-profiilien emissio-näytteistys yhdellä puhtaalla AREA-valolla (vähemmän kohinaa + nopeampi Light Tree).
-4. **GLB-välimuisti GPU-sillassa (`sceneHash`):** Jos geometria/materiaalit eivät muuttuneet, testruudut ja peräkkäiset ajot ohittavat 50 Mt GLB-pakkauksen ja -siirron (~12 s säästö joka testruudulla).
-5. **OptiX Tensor-ydin -kohinanpoisto valinnaisena OIDN:n rinnalle:** ~0,04 s/ruutu vs. ~1 s/ruutu.
+1. [x] **Architectural Glass -ohitus (`Is Shadow Ray`):** Auringon- ja sisävalo kulkee lasin läpi ilman raskasta kaustista kohinaa, mutta kamera ja heijastukset näkevät aidon taittuvan lasin. Sisätiloissa valtava parannus sekä puhtauteen että nopeuteen.
+2. [x] **Fast GI -kimmokkeet (valinnainen):** Ensimmäiset 2 kimmoketta täysin fysikaalisesti, syvemmät nurkkakimmokkeet nopealla approksimaatiolla (~1,5× nopeampi).
+3. [ ] **Suorakulmaiset LED-listat Cycles `AREA`-valoiksi:** Korvaa monikolmioisten LED-profiilien emissio-näytteistys yhdellä puhtaalla AREA-valolla (vähemmän kohinaa + nopeampi Light Tree).
+4. [x] **GLB-välimuisti GPU-sillassa (`sceneHash`):** Jos geometria/materiaalit eivät muuttuneet, testruudut ja peräkkäiset ajot ohittavat 50 Mt GLB-pakkauksen ja -siirron (~12 s säästö joka testruudulla).
+5. [ ] **OptiX Tensor-ydin -kohinanpoisto valinnaisena OIDN:n rinnalle:** ~0,04 s/ruutu vs. ~1 s/ruutu.
 
 ### Kuvanlaatu (asiakasvaikutelma)
 
-1. **AgX `Medium High Contrast` -väriprofiili:** Rikkaampi kontrasti ja luonnollisemmat puunsävyt Blender 5.0:ssa.
-2. **Kevyt Compositor Bloom / Glare LED-valaisimille:** Luonnollinen pehmeä hehku valonlähteiden ympärille.
-3. **Kameran Motion Blur (liike-epäterävyys):** Tekee 24 fps -liikkeestä elokuvamaisen sulavan (säästää 20 % ruutuja verrattuna 30 fps:ään).
-4. **Valinnainen syväterävyys (Depth of Field):** Hienovarainen tarkennus kohteeseen (`camera.target`) yksityiskohtazoomeissa.
-5. **Yleinen jakelupaketti muille käyttäjille:** `tools/render-bridge/` paketoituna myöhemmin yhden klikkauksen `.exe` / `.dmg` -apuohjelmaksi.
+1. [x] **AgX `Medium High Contrast` -väriprofiili:** Rikkaampi kontrasti ja luonnollisemmat puunsävyt Blender 5.0:ssa.
+2. [x] **Kevyt Compositor Bloom / Glare LED-valaisimille:** Luonnollinen pehmeä hehku valonlähteiden ympärille (valinnainen, oletuksena päällä).
+3. [x] **Kameran Motion Blur (liike-epäterävyys):** Tekee 24 fps -liikkeestä elokuvamaisen sulavan (valinnainen, automaattisesti pois päältä pysähdyksissä ja `cut`-leikkauksissa).
+4. [x] **Valinnainen syväterävyys (Depth of Field):** Hienovarainen tarkennus kohteeseen (`camera.target`, f/4).
+5. [ ] **Yleinen jakelupaketti muille käyttäjille:** `tools/render-bridge/` paketoituna myöhemmin yhden klikkauksen `.exe` / `.dmg` -apuohjelmaksi.

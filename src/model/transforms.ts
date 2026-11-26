@@ -7,6 +7,64 @@ import { add, sub, scale, dot, unit } from './geometry';
 import { guideVector } from './guides';
 import { groupAncestors, bodyLocked } from './groups';
 
+export type MirrorAxis = 'x' | 'y' | 'z';
+export const mirrorAxisIndex = (axis: MirrorAxis) => (axis === 'x' ? 0 : axis === 'y' ? 1 : 2);
+export const mirrorVector = (vector: Vec3, axis: MirrorAxis): Vec3 => {
+  const idx = mirrorAxisIndex(axis);
+  return vector.map((n, i) => (i === idx ? -n : n)) as Vec3;
+};
+export const mirrorPoint = (point: Vec3, pivot: Vec3, axis: MirrorAxis): Vec3 => {
+  const idx = mirrorAxisIndex(axis);
+  return point.map((n, i) => (i === idx ? 2 * pivot[i] - n : n)) as Vec3;
+};
+export const mirrorMatrix = (pivot: Vec3, axis: MirrorAxis) => {
+  const idx = mirrorAxisIndex(axis);
+  const s: Vec3 = [idx === 0 ? -1 : 1, idx === 1 ? -1 : 1, idx === 2 ? -1 : 1];
+  return new Matrix4()
+    .makeTranslation(...pivot)
+    .multiply(new Matrix4().makeScale(...s))
+    .multiply(new Matrix4().makeTranslation(-pivot[0], -pivot[1], -pivot[2]));
+};
+
+export function applyMirror(
+  project: Project,
+  results: Body[],
+  pivot: Vec3,
+  axis: MirrorAxis,
+): Project {
+  const moved = new Set(results.map((b) => b.id));
+  return {
+    ...project,
+    animation: transformAnimationModel(
+      project.animation,
+      results.map((b) => b.id),
+      mirrorMatrix(pivot, axis),
+    ),
+    bodies: project.bodies.map((b) => results.find((r) => r.id === b.id) ?? b),
+    dimensions: project.dimensions.map((d) =>
+      isPointDimension(d) &&
+      dimensionBodyIds(d).length > 0 &&
+      dimensionBodyIds(d).every((id) => moved.has(id))
+        ? {
+            ...d,
+            offset: mirrorVector(d.offset, axis),
+            normal: mirrorVector(d.normal, axis),
+            fallback: d.fallback.map((p) => mirrorPoint(p, pivot, axis)) as [Vec3, Vec3],
+          }
+        : d,
+    ),
+    guides: project.guides.map((g) => {
+      const anchor = 'edge' in g.anchor ? g.anchor.edge.from : g.anchor;
+      if (!('bodyId' in anchor) || !moved.has(anchor.bodyId)) return g;
+      return {
+        ...g,
+        direction: mirrorVector(guideVector(g), axis),
+        offset: g.offset ? mirrorVector(g.offset, axis) : undefined,
+      };
+    }),
+  };
+}
+
 export interface Rotation {
   ids: string[];
   pivot: Vec3;

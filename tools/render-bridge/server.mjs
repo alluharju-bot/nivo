@@ -110,7 +110,16 @@ function probeBlender(blenderExe) {
         const info = JSON.parse(line.slice('NIVO_PROBE:'.length));
         resolve({
           ok: true,
-          version: 1,
+          version: 2,
+          capabilities: [
+            'glb-cache',
+            'arch-glass',
+            'agx-contrast',
+            'bloom',
+            'fast-gi',
+            'motion-blur',
+            'dof',
+          ],
           blenderPath: blenderExe,
           blenderVersion: info.blenderVersion,
           backend: info.backend,
@@ -129,6 +138,48 @@ let healthInfo = { ok: false, error: 'Tunnistetaan näytönohjainta...' };
 /** @type {Map<string, any>} */
 const jobs = new Map();
 let activeJobId = null;
+
+/** Small disk-backed LRU cache for exported scene GLBs so repeated test renders
+ * and animation runs skip the ~12 s / 50 MB GLB re-export and upload. */
+const sceneCacheDir = path.join(os.tmpdir(), `nivo-gpu-cache-${process.pid}`);
+const MAX_CACHED_SCENES = 3;
+/** @type {Map<string, { filePath: string, size: number, usedAt: number }>} */
+const sceneCache = new Map();
+const SCENE_HASH_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+
+async function storeCachedScene(hash, glbBuffer) {
+  if (!SCENE_HASH_RE.test(hash) || glbBuffer.length === 0) return null;
+  await fsp.mkdir(sceneCacheDir, { recursive: true });
+  const filePath = path.join(sceneCacheDir, `${hash}.glb`);
+  await fsp.writeFile(filePath, glbBuffer);
+  sceneCache.set(hash, { filePath, size: glbBuffer.length, usedAt: Date.now() });
+  while (sceneCache.size > MAX_CACHED_SCENES) {
+    let oldestKey = null;
+    let oldestTime = Infinity;
+    for (const [k, v] of sceneCache) {
+      if (v.usedAt < oldestTime) {
+        oldestTime = v.usedAt;
+        oldestKey = k;
+      }
+    }
+    if (!oldestKey) break;
+    const evicted = sceneCache.get(oldestKey);
+    sceneCache.delete(oldestKey);
+    if (evicted) await fsp.rm(evicted.filePath, { force: true }).catch(() => {});
+  }
+  return filePath;
+}
+
+function getCachedScene(hash) {
+  if (!hash || !SCENE_HASH_RE.test(hash)) return null;
+  const entry = sceneCache.get(hash);
+  if (!entry || !fs.existsSync(entry.filePath)) {
+    sceneCache.delete(hash);
+    return null;
+  }
+  entry.usedAt = Date.now();
+  return entry;
+}
 
 function setCorsHeaders(req, res) {
   const origin = req.headers.origin || '*';
@@ -238,6 +289,7 @@ async function startBlenderJob(job) {
           job.resultMime = data.mime;
           job.resultFilename = data.filename;
           job.done = true;
+          if (activeJobId === job.id) activeJobId = null;
           job.previewVersion++;
           broadcastEvent(job, {
             stage: 'done',
@@ -312,6 +364,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  const sceneMatch = /^\/scenes\/([a-zA-Z0-9_-]{8,128})$/.exec(url.pathname);
+  if (req.method === 'GET' && sceneMatch) {
+    const entry = getCachedScene(sceneMatch[1]);
+    sendJson(req, res, 200, entry ? { cached: true, size: entry.size } : { cached: false });
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/jobs') {
     console.log(`[Nivo GPU-kiihdytin] Uusi työ saapui (${req.headers['content-length'] || '?'} B)`);
     if (!healthInfo.ok) {
@@ -331,14 +390,33 @@ const server = http.createServer(async (req, res) => {
       const jobSpec = JSON.parse(body.subarray(4, 4 + jsonLen).toString('utf8'));
       const glbBuffer = body.subarray(4 + jsonLen);
 
+      let glbPath = null;
+      if (glbBuffer.length === 0) {
+        const cached = getCachedScene(jobSpec.sceneHash);
+        if (!cached) {
+          sendJson(req, res, 409, { error: 'GLB_CACHE_MISS' });
+          return;
+        }
+        glbPath = cached.filePath;
+        console.log(
+          `[Nivo GPU-kiihdytin] GLB-välimuistiosuma (${jobSpec.sceneHash.slice(0, 12)} · ${(cached.size / (1024 * 1024)).toFixed(1)} Mt)`,
+        );
+      }
+
       const id = crypto.randomUUID();
       const dir = await fsp.mkdtemp(path.join(os.tmpdir(), `nivo-gpu-${id.slice(0, 8)}-`));
       if (!jobSpec.hdriPath && fs.existsSync(defaultHdriPath)) {
         jobSpec.hdriPath = defaultHdriPath;
       }
       jobSpec.preferredBackend = healthInfo.backend;
+      if (glbPath) {
+        jobSpec.glbPath = glbPath;
+      } else if (jobSpec.sceneHash && SCENE_HASH_RE.test(jobSpec.sceneHash)) {
+        jobSpec.glbPath = await storeCachedScene(jobSpec.sceneHash, glbBuffer);
+      } else {
+        await fsp.writeFile(path.join(dir, 'scene.glb'), glbBuffer);
+      }
       await fsp.writeFile(path.join(dir, 'job.json'), JSON.stringify(jobSpec, null, 2));
-      await fsp.writeFile(path.join(dir, 'scene.glb'), glbBuffer);
 
       const job = {
         id,
@@ -461,6 +539,7 @@ process.on('SIGINT', async () => {
     } catch {}
     await cleanupJob(job);
   }
+  await fsp.rm(sceneCacheDir, { recursive: true, force: true }).catch(() => {});
   process.exit(0);
 });
 

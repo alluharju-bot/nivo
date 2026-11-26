@@ -16,7 +16,7 @@ import { bodyMeshKey } from './meshKey';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import { around, meshBody as importedMeshBody, transformMesh } from '../exchange/mesh';
 import { translateMesh } from './translateMesh';
-import { requireMovable } from '../model/transforms';
+import { mirrorMatrix, requireMovable, type MirrorAxis } from '../model/transforms';
 
 export class CadClient {
   changeDimension(
@@ -207,6 +207,16 @@ export class CadClient {
       pivot,
       new Matrix4().makeRotationAxis(new Vector3(...axis).normalize(), (angle * Math.PI) / 180),
     );
+    return bodies.map((b) => changed.get(b.id) ?? transformMesh(b, matrix));
+  }
+  async mirror(bodies: Body[], pivot: Vec3, axis: MirrorAxis) {
+    requireMovable(bodies);
+    const cad = bodies.filter((b) => b.feature.type !== 'mesh');
+    const result = cad.length
+      ? await this.request<Body[]>({ type: 'mirror', bodies: cad, pivot, axis })
+      : [];
+    const changed = new Map(result.map((b) => [b.id, b]));
+    const matrix = mirrorMatrix(pivot, axis);
     return bodies.map((b) => changed.get(b.id) ?? transformMesh(b, matrix));
   }
   pushPull(body: Body, face: FaceRef, distance: number) {

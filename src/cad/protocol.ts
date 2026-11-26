@@ -167,6 +167,7 @@ export type CadRequest =
   | { type: 'project'; bodies: Body[]; view: DrawingView }
   | { type: 'probe' }
   | { type: 'rotate'; bodies: Body[]; pivot: Vec3; axis: Vec3; angle: number }
+  | { type: 'mirror'; bodies: Body[]; pivot: Vec3; axis: import('../model/transforms').MirrorAxis }
   | { type: 'boolean'; targets: Body[]; tools: Body[]; operation: 'cut' | 'join' }
   | { type: 'merge-planar'; bodies: Body[] }
   | { type: 'split-face'; body: Body; face: FaceRef; profile: Body; allowUnsplit?: boolean }

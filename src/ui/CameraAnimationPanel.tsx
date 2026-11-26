@@ -1,6 +1,7 @@
-import { Camera, Plus, Play, Trash2, Crosshair, Copy } from 'lucide-react';
+import { Camera, Plus, Play, Trash2, Crosshair, Copy, Gauge } from 'lucide-react';
 import { bounds, uid, type Project } from '../model/project';
 import {
+  balanceCameraTrackTiming,
   evaluateCamera,
   putCameraKey,
   type CameraKey,
@@ -99,7 +100,52 @@ export function CameraAnimationPanel({ state: s, project, busy }: Props) {
               />{' '}
               Näytä reitti
             </label>
+            <label title="Pitää kameran etenemisnopeuden tasaisena kaarteissa ilman kiihdytys-/hidastusnykäyksiä.">
+              <input
+                type="checkbox"
+                disabled={disabled || keys.length < 2}
+                checked={!!clip.camera?.constantSpeed}
+                onChange={(e) => {
+                  if (!clip.camera) return;
+                  void s.saveClip(
+                    {
+                      ...clip,
+                      camera: { ...clip.camera, constantSpeed: e.target.checked || undefined },
+                    },
+                    e.target.checked
+                      ? 'Tasainen kameranopeus käytössä.'
+                      : 'Pehmeä kiihdytys ja hidastus käytössä.',
+                  );
+                }}
+              />{' '}
+              Tasainen nopeus
+            </label>
           </div>
+          {keys.length >= 2 && (
+            <button
+              disabled={disabled}
+              title="Jakaa siirtymäajat uudelleen reitin 3D-pituuksien suhteessa, jotta kamera liikkuu vakionopeudella koko reitin."
+              onClick={() => {
+                if (!clip.camera) return;
+                try {
+                  const balanced = balanceCameraTrackTiming(clip.camera, clip.duration);
+                  const speedText =
+                    balanced.speedMmPerSec > 0
+                      ? ` (~${(balanced.speedMmPerSec / 1000).toFixed(2)} m/s)`
+                      : '';
+                  void s.saveClip(
+                    { ...clip, camera: balanced.camera, duration: balanced.duration },
+                    `Siirtymäajat tasattu vakiovauhtiin${speedText}.`,
+                  );
+                  s.setError('');
+                } catch (e) {
+                  s.setError((e as Error).message);
+                }
+              }}
+            >
+              <Gauge size={15} /> Tasaa siirtymäajat vakiovauhtiin
+            </button>
+          )}
           {!!project.renderViews?.length && (
             <label>
               Lisää tallennettu renderöintinäkymä
@@ -135,6 +181,7 @@ export function CameraAnimationPanel({ state: s, project, busy }: Props) {
                     <small>
                       {key.time.toFixed(1)} s ·{' '}
                       {key.hold ? `pysähdys ${key.hold.toFixed(1)} s` : 'reittipiste'}
+                      {key.interpolation === 'cut' ? ' · leikkaus' : ''}
                       {key.zoom ? ' · zoom' : ''}
                     </small>
                   </span>
@@ -206,6 +253,7 @@ export function CameraAnimationPanel({ state: s, project, busy }: Props) {
                 >
                   <option value="smooth">Pehmeä kaarre ja kiihtyvyys</option>
                   <option value="linear">Suora, tasainen siirtymä</option>
+                  <option value="cut">Katkeava leikkaus (suora vaihto)</option>
                 </select>
               </label>
               <button
@@ -391,7 +439,13 @@ export function CameraAnimationPanel({ state: s, project, busy }: Props) {
                 <button
                   onClick={() =>
                     void s.saveClip(
-                      { ...clip, camera: { keys: keys.filter((k) => k.id !== selected.id) } },
+                      {
+                        ...clip,
+                        camera: {
+                          ...(clip.camera?.constantSpeed ? { constantSpeed: true } : {}),
+                          keys: keys.filter((k) => k.id !== selected.id),
+                        },
+                      },
                       'Kamerapiste poistettu.',
                     )
                   }

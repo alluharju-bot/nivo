@@ -111,6 +111,10 @@ export function AnimationExportPanel({
   const [filterGlossy, setFilterGlossy] = useState(0.25);
   const [supersample, setSupersample] = useState<1 | 1.5 | 2>(1);
   const [temporal, setTemporal] = useState(true);
+  const [gpuBloom, setGpuBloom] = useState(true);
+  const [gpuFastGi, setGpuFastGi] = useState(false);
+  const [gpuMotionBlur, setGpuMotionBlur] = useState(false);
+  const [gpuDof, setGpuDof] = useState(false);
   const [start, setStart] = useState(0),
     [end, setEnd] = useState(s.clip?.duration ?? 1);
   const [format, setFormat] = useState<AnimationOutputFormat>('mp4');
@@ -248,6 +252,10 @@ export function AnimationExportPanel({
         renderScale: denoise ? renderScale : 1,
         filterGlossy,
         supersample,
+        bloom: gpuBloom,
+        fastGi: gpuFastGi,
+        motionBlur: gpuMotionBlur,
+        dof: gpuDof,
       };
       const plan = animationRenderPlan(settings, s.clip.duration);
       const totalFrames = test ? 1 : plan.frames;
@@ -792,6 +800,54 @@ export function AnimationExportPanel({
                 />{' '}
                 {engine === 'gpu' ? 'AI-kohinanpoisto (OIDN)' : 'Kohinanpoisto'}
               </label>
+              {engine === 'gpu' && (
+                <>
+                  <label
+                    className="camera-checkbox"
+                    title="Lisää hienovaraisen pehmeän valohehkun LED-listoille ja kirkkaille valonlähteille."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={gpuBloom}
+                      onChange={(e) => setGpuBloom(e.target.checked)}
+                    />{' '}
+                    Valohehku (Bloom)
+                  </label>
+                  <label
+                    className="camera-checkbox"
+                    title="Ensimmäiset kimmokkeet fysikaalisesti ja syvemmät nurkkakimmokkeet nopeutettuna (~1,5× nopeampi sisätiloissa)."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={gpuFastGi}
+                      onChange={(e) => setGpuFastGi(e.target.checked)}
+                    />{' '}
+                    Nopea GI (Fast GI)
+                  </label>
+                  <label
+                    className="camera-checkbox"
+                    title="Lisää elokuvamaisen kameran liike-epäterävyyden liikkuviin ruutuihin (erityisen sulava 24 fps -videoissa)."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={gpuMotionBlur}
+                      onChange={(e) => setGpuMotionBlur(e.target.checked)}
+                    />{' '}
+                    Liike-epäterävyys (Motion Blur)
+                  </label>
+                  <label
+                    className="camera-checkbox"
+                    title="Tarkentaa kuvan kameran kohdepisteeseen ja pehmentää hienovaraisesti taustaa (f/4)."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={gpuDof}
+                      onChange={(e) => setGpuDof(e.target.checked)}
+                    />{' '}
+                    Syväterävyys (Depth of Field)
+                  </label>
+                </>
+              )}
               {engine === 'trace' && (
                 <label
                   className="camera-checkbox"
@@ -835,7 +891,7 @@ export function AnimationExportPanel({
         {!running && engine === 'gpu' && (
           <p className="muted">
             {bridge?.ok
-              ? `Paikallinen GPU-kiihdytin valmis: ${bridge.device} (${bridge.backend}, Blender ${bridge.blenderVersion}). Käyttää rautapohjaista säteenseurantaa ja AI-kohinanpoistoa täydellä resoluutiolla.`
+              ? `Paikallinen GPU-kiihdytin valmis: ${bridge.device} (${bridge.backend}, Blender ${bridge.blenderVersion}). Arkkitehtilasi, AgX-kontrasti, AI-kohinanpoisto ja mallin välimuisti aktiivisina.`
               : 'Paikallista GPU-kiihdytintä ei havaittu osoitteessa 127.0.0.1:47291. Käynnistä se päätteessä komennolla: npm run render:gpu (toimii NVIDIA OptiX/CUDA, AMD HIP, Intel oneAPI ja Apple Metal -korteilla).'}
           </p>
         )}

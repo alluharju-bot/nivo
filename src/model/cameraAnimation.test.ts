@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Vector3 } from 'three';
 import {
+  balanceCameraTrackTiming,
   cameraKeySchema,
   evaluateCamera,
   putCameraKey,
@@ -98,6 +99,69 @@ describe('camera routes', () => {
     };
     expect(evaluateCamera(track, 1)?.position[0]).toBeCloseTo(500);
     expect(evaluateCamera(track, 3)?.position[0]).toBeCloseTo(1500);
+  });
+  it('supports instant cut transitions with zero travel gap and isolated spline runs', () => {
+    const a = key('a', 0, 0, { hold: 2, interpolation: 'cut' });
+    const b = key('b', 2, 5000, { hold: 1, interpolation: 'smooth' });
+    const c = key('c', 5, 7000, { hold: 0, interpolation: 'smooth' });
+    const track: CameraTrack = { keys: [a, b, c] };
+    expect(validateCameraTrack(track, 6)).toBeUndefined();
+    // Stays strictly on scene A right up until cut timestamp B.time
+    expect(evaluateCamera(track, 1.999)?.position).toEqual(a.position);
+    // Snaps instantaneously to scene B at B.time
+    expect(evaluateCamera(track, 2.0)?.position).toEqual(b.position);
+    // Cut followed by another non-zero gap still holds A until B.time (zero travel in between)
+    const gapped: CameraTrack = {
+      keys: [key('a', 0, 0, { hold: 1, interpolation: 'cut' }), key('b', 3, 5000)],
+    };
+    expect(evaluateCamera(gapped, 2.5)?.position).toEqual(a.position);
+    expect(evaluateCamera(gapped, 3.0)?.position).toEqual(b.position);
+    // Reject overlapping cut before hold ends
+    expect(
+      validateCameraTrack(
+        { keys: [key('a', 0, 0, { hold: 2, interpolation: 'cut' }), key('b', 1.5, 5000)] },
+        5,
+      ),
+    ).toMatch(/Leikkauksen/);
+  });
+  it('keeps constant 3D travel speed along curved paths and balances segment arrival times', () => {
+    const track: CameraTrack = {
+      constantSpeed: true,
+      keys: [
+        key('a', 0, 0, { hold: 0, position: [0, 0, 1600] }),
+        key('b', 4, 0, { hold: 0, position: [4000, 0, 1600] }),
+        key('c', 8, 0, { hold: 0, position: [4000, 4000, 1600] }),
+        key('d', 12, 0, { hold: 0, position: [8000, 4000, 1600] }),
+      ],
+    };
+    // Arc-length parameterization: equal dt steps inside a curved segment travel equal 3D distances
+    const stepLengths: number[] = [];
+    for (let s = 0; s < 8; s++) {
+      const p0 = new Vector3(...evaluateCamera(track, 4 + s * 0.5)!.position);
+      const p1 = new Vector3(...evaluateCamera(track, 4 + (s + 1) * 0.5)!.position);
+      stepLengths.push(p0.distanceTo(p1));
+    }
+    const avg = stepLengths.reduce((x, y) => x + y, 0) / stepLengths.length;
+    for (const d of stepLengths) {
+      expect(Math.abs(d - avg) / avg).toBeLessThan(0.03);
+    }
+
+    // Balance timing across unequal distances (1 m vs 3 m) while keeping total travel time
+    const uneven: CameraTrack = {
+      keys: [
+        key('a', 0, 0, { hold: 1, interpolation: 'linear' }),
+        key('b', 5, 1000, { hold: 1, interpolation: 'linear' }),
+        key('c', 10, 4000, { hold: 1, interpolation: 'linear' }),
+      ],
+    };
+    const balanced = balanceCameraTrackTiming(uneven, 11);
+    expect(balanced.camera.constantSpeed).toBe(true);
+    const seg1 =
+      balanced.camera.keys[1].time - (balanced.camera.keys[0].time + balanced.camera.keys[0].hold);
+    const seg2 =
+      balanced.camera.keys[2].time - (balanced.camera.keys[1].time + balanced.camera.keys[1].hold);
+    expect(seg2 / seg1).toBeCloseTo(3, 1);
+    expect(balanced.speedMmPerSec).toBeCloseTo(500, 0);
   });
   it('atomically rejects overlapping stops, duplicate times, bad lenses and nonfinite coordinates', () => {
     const track = route(),

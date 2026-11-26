@@ -17,6 +17,7 @@ export const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:47291';
 export type LocalBridgeHealth = {
   ok: boolean;
   version?: number;
+  capabilities?: string[];
   blenderVersion?: string;
   backend?: string;
   device?: string;
@@ -76,6 +77,87 @@ export function packBridgePayload(
   return out;
 }
 
+/** Fast deterministic 64-bit hex fingerprint for the exported GLB scene so the
+ * local GPU bridge can reuse cached geometry/textures across test renders and
+ * animation runs when no geometry, material, or object track changed. */
+export function computeSceneCacheKey(
+  visibleBodies: Project['bodies'],
+  meshesById: Map<string, BodyMesh>,
+  assets: Project['assets'],
+  clip: AnimationClip,
+  groups: Project['groups'],
+  motions: Project['motions'],
+): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const feed = (str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (c + (i & 255)), 0x85ebca6b) >>> 0;
+    }
+  };
+  feed('nivo-glb-v2|');
+  for (const b of visibleBodies) {
+    const m = meshesById.get(b.id);
+    feed(
+      `${b.id}|${b.origin.join(',')}|${b.color}|${b.material}|${b.feature.type}|` +
+        `${b.feature.width},${b.feature.depth},${b.feature.height}|` +
+        `${JSON.stringify(b.appearance ?? null)}|${JSON.stringify(b.faceMaterials ?? null)}|` +
+        `${JSON.stringify(b.textureFrame ?? null)}|`,
+    );
+    if (m) {
+      const vLen = m.vertices.length;
+      const tLen = m.triangles.length;
+      feed(
+        `m:${vLen}:${tLen}:${m.vertices[0] ?? 0}:${m.vertices[Math.floor(vLen / 2)] ?? 0}:${m.vertices[vLen - 1] ?? 0}|`,
+      );
+    }
+  }
+  for (const [key, asset] of Object.entries(assets ?? {})) {
+    feed(`a:${key}:${asset.dataUrl?.length ?? 0}|`);
+  }
+  if (clip.tracks.length) {
+    feed(`tracks:${JSON.stringify(clip.tracks)}|`);
+    feed(`groups:${JSON.stringify(groups)}|`);
+    feed(`motions:${JSON.stringify(motions ?? null)}|`);
+  }
+  return `s_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+/** Check whether the local GPU bridge already holds the GLB for this scene key. */
+async function checkBridgeSceneCache(
+  baseUrl: string,
+  sceneHash: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const resp = await fetch(`${baseUrl}/scenes/${encodeURIComponent(sceneHash)}`, {
+      cache: 'no-store',
+      signal,
+    });
+    if (!resp.ok) return false;
+    const data = (await resp.json()) as { cached?: boolean };
+    return !!data.cached;
+  } catch {
+    return false;
+  }
+}
+
+/** Detect whether an interval [t0, t1] crosses an instant camera 'cut' jump. */
+function crossesCameraCut(clip: AnimationClip, t0: number, t1: number): boolean {
+  const keys = clip.camera?.keys;
+  if (!keys || keys.length < 2) return false;
+  const lo = Math.min(t0, t1);
+  const hi = Math.max(t0, t1);
+  for (let i = 0; i + 1 < keys.length; i++) {
+    if ((keys[i].interpolation as string) !== 'cut') continue;
+    const cutTime = keys[i + 1].time;
+    if (cutTime > lo - 1e-6 && cutTime < hi + 1e-6) return true;
+  }
+  return false;
+}
+
 /** Build exact Cycles job specification matching Nivo's lights, HDRI, camera poses, and holds. */
 export function buildLocalBridgeJobSpec(
   project: Project,
@@ -87,6 +169,7 @@ export function buildLocalBridgeJobSpec(
   format: 'mp4' | 'png',
   name: string,
   testTime?: number,
+  sceneHash?: string,
 ) {
   const meshesById = new Map(meshes.map((m) => [m.id, m]));
   const visibleBodies = project.bodies.filter(
@@ -203,6 +286,43 @@ export function buildLocalBridgeJobSpec(
         if (m) lightMatrices[bid] = Array.from(m.elements);
       }
     }
+    const halfStep = 0.5 / Math.max(1, settings.fps);
+    let prevCamera: { position: number[]; target: number[]; focalLength: number } | undefined;
+    let nextCamera: { position: number[]; target: number[]; focalLength: number } | undefined;
+    if (
+      settings.motionBlur &&
+      testTime === undefined &&
+      kind === 'moving' &&
+      !crossesCameraCut(clip, Math.max(0, t - halfStep), Math.min(clip.duration, t + halfStep))
+    ) {
+      const pCam = evaluateCamera(clip.camera, Math.max(0, t - halfStep));
+      const nCam = evaluateCamera(clip.camera, Math.min(clip.duration, t + halfStep));
+      if (pCam && nCam) {
+        const moved =
+          Math.hypot(
+            nCam.position[0] - pCam.position[0],
+            nCam.position[1] - pCam.position[1],
+            nCam.position[2] - pCam.position[2],
+          ) > 0.5 ||
+          Math.hypot(
+            nCam.target[0] - pCam.target[0],
+            nCam.target[1] - pCam.target[1],
+            nCam.target[2] - pCam.target[2],
+          ) > 0.5;
+        if (moved) {
+          prevCamera = {
+            position: pCam.position,
+            target: pCam.target,
+            focalLength: pCam.focalLength,
+          };
+          nextCamera = {
+            position: nCam.position,
+            target: nCam.target,
+            focalLength: nCam.focalLength,
+          };
+        }
+      }
+    }
     return {
       index: i,
       time: t,
@@ -212,12 +332,15 @@ export function buildLocalBridgeJobSpec(
         target: camera.target,
         focalLength: camera.focalLength,
       },
+      prevCamera,
+      nextCamera,
       lightMatrices: Object.keys(lightMatrices).length ? lightMatrices : undefined,
     };
   });
 
   return {
-    version: 1,
+    version: 2,
+    sceneHash,
     name,
     width: settings.width,
     height: settings.height,
@@ -225,6 +348,12 @@ export function buildLocalBridgeJobSpec(
     samples: settings.samples,
     bounces: settings.bounces ?? 8,
     denoise: settings.denoise,
+    archGlass: true,
+    agxContrast: true,
+    bloom: settings.bloom ?? true,
+    fastGi: settings.fastGi ?? false,
+    motionBlur: settings.motionBlur ?? false,
+    dof: settings.dof ?? false,
     format,
     exposure: renderSettings.exposure ?? 1,
     look: renderSettings.look ?? 'standard',
@@ -316,22 +445,41 @@ export async function runLocalGpuRender(
   baseUrl = DEFAULT_LOCAL_BRIDGE_URL,
 ): Promise<{ blob: Blob; filename: string; mime: string; diagnostics?: Record<string, unknown> }> {
   signal.throwIfAborted();
-  onProgress({
-    stage: 'preparing',
-    message: 'Pakataan 3D-mallia ja materiaaleja GPU-kiihdyttimelle',
-  });
   // Match createRenderScene: only render visible bodies that have triangle geometry.
   const meshesById = new Map(meshes.map((m) => [m.id, m]));
   const visibleBodies = project.bodies.filter(
     (b) => bodyVisible(b, project.groups) && (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
   );
-  const glbBuffer = await exportBridgeGlb(visibleBodies, meshes, project.assets, {
-    signal,
-    animation: clip.tracks.length ? { ...data, clips: [clip] } : undefined,
-    groups: project.groups,
-    motions: clip.tracks.length ? project.motions : undefined,
-  });
+  const sceneHash = computeSceneCacheKey(
+    visibleBodies,
+    meshesById,
+    project.assets,
+    clip,
+    project.groups,
+    project.motions,
+  );
+  const hasCachedGlb = await checkBridgeSceneCache(baseUrl, sceneHash, signal);
   signal.throwIfAborted();
+
+  let glbBuffer: ArrayBuffer = new ArrayBuffer(0);
+  if (hasCachedGlb) {
+    onProgress({
+      stage: 'preparing',
+      message: 'Käytetään GPU-välimuistissa olevaa 3D-mallia (pikakäynnistys)',
+    });
+  } else {
+    onProgress({
+      stage: 'preparing',
+      message: 'Pakataan 3D-mallia ja materiaaleja GPU-kiihdyttimelle',
+    });
+    glbBuffer = await exportBridgeGlb(visibleBodies, meshes, project.assets, {
+      signal,
+      animation: clip.tracks.length ? { ...data, clips: [clip] } : undefined,
+      groups: project.groups,
+      motions: clip.tracks.length ? project.motions : undefined,
+    });
+    signal.throwIfAborted();
+  }
 
   const jobSpec = buildLocalBridgeJobSpec(
     project,
@@ -343,20 +491,50 @@ export async function runLocalGpuRender(
     format,
     safeName,
     testTime,
+    sceneHash,
   );
-  // Zero-copy Blob framing avoids doubling RAM on large multi-hundred-part rooms.
-  const jsonBytes = new TextEncoder().encode(JSON.stringify(jobSpec));
-  const header = new Uint8Array(4);
-  new DataView(header.buffer).setUint32(0, jsonBytes.byteLength, false);
-  const payload = new Blob([header, jsonBytes, glbBuffer], { type: 'application/octet-stream' });
 
-  onProgress({ stage: 'preparing', message: 'Lähetetään mallia paikalliselle näytönohjaimelle' });
-  const startResp = await fetch(`${baseUrl}/jobs`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream' },
-    body: payload,
-    signal,
+  const submitJob = async (glb: ArrayBuffer) => {
+    // Zero-copy Blob framing avoids doubling RAM on large multi-hundred-part rooms.
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(jobSpec));
+    const header = new Uint8Array(4);
+    new DataView(header.buffer).setUint32(0, jsonBytes.byteLength, false);
+    const payload = new Blob([header, jsonBytes, glb], { type: 'application/octet-stream' });
+    return fetch(`${baseUrl}/jobs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: payload,
+      signal,
+    });
+  };
+
+  onProgress({
+    stage: 'preparing',
+    message:
+      glbBuffer.byteLength > 0
+        ? 'Lähetetään mallia paikalliselle näytönohjaimelle'
+        : 'Käynnistetään GPU-renderöintiä välimuistista',
   });
+  let startResp = await submitJob(glbBuffer);
+  if (startResp.status === 409 && glbBuffer.byteLength === 0) {
+    const err = (await startResp.json().catch(() => ({}))) as { error?: string };
+    if (err.error === 'GLB_CACHE_MISS') {
+      onProgress({
+        stage: 'preparing',
+        message: 'Pakataan 3D-mallia ja materiaaleja GPU-kiihdyttimelle',
+      });
+      glbBuffer = await exportBridgeGlb(visibleBodies, meshes, project.assets, {
+        signal,
+        animation: clip.tracks.length ? { ...data, clips: [clip] } : undefined,
+        groups: project.groups,
+        motions: clip.tracks.length ? project.motions : undefined,
+      });
+      signal.throwIfAborted();
+      startResp = await submitJob(glbBuffer);
+    } else {
+      throw new Error(err.error || 'Toinen GPU-renderöinti on jo käynnissä.');
+    }
+  }
   if (!startResp.ok) {
     const err = (await startResp.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error || 'Paikallinen GPU-kiihdytin hylkäsi työn.');
