@@ -15,6 +15,7 @@ export type AnimationDestination = {
   name: string;
   directory?: FileSystemDirectoryHandle;
   file?: FileSystemFileHandle;
+  resume?: boolean;
 };
 /** Call directly from the user's click, before importing codecs or doing GPU work. */
 export async function chooseAnimationDestination(
@@ -39,13 +40,39 @@ export async function chooseAnimationDestination(
   return { name: safe };
 }
 
+/** Pick an existing PNG export directory to resume an interrupted sequence. */
+export async function chooseResumePngDirectory(name: string): Promise<AnimationDestination> {
+  const pickers = window as unknown as Pickers;
+  if (!pickers.showDirectoryPicker)
+    throw new Error('Selain ei tue kansion valintaa jatkamista varten.');
+  const directory = await pickers.showDirectoryPicker({ mode: 'readwrite' });
+  return { name: safeFilename(name), directory, resume: true };
+}
+
+/** Parse already-rendered frame-XXXXXX.png indices from an existing export directory. */
+export async function inspectResumePngDirectory(directory: FileSystemDirectoryHandle) {
+  const existingFrames = new Set<number>();
+  const iter = directory as unknown as {
+    entries?: () => AsyncIterableIterator<[string, FileSystemHandle]>;
+  };
+  if (iter.entries) {
+    for await (const [entryName, handle] of iter.entries()) {
+      if (handle.kind !== 'file') continue;
+      const match = /^frame-(\d{6})\.png$/.exec(entryName);
+      if (match) existingFrames.add(Number(match[1]));
+    }
+  }
+  return { existingFrames };
+}
+
 export async function createAnimationOutput(
   format: AnimationOutputFormat,
   destination: AnimationDestination,
   settings: AnimationRenderSettings,
   metadata: unknown,
+  initialCount = 0,
 ) {
-  let count = 0;
+  let count = initialCount;
   const writeFile = async (name: string, data: Blob | string) => {
     const file = await destination.directory!.getFileHandle(name, { create: true });
     const stream = await file.createWritable();

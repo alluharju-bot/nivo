@@ -330,9 +330,9 @@ export function AnimationRenderPreview({
           name={project.name}
           onAspect={setAspect}
           onPreview={presentFrame}
-          capture={async () => {
+          capture={async (mode) => {
             if (!api.current) throw new Error('Renderöintinäkymä ei ole valmis.');
-            return api.current.capture();
+            return api.current.capture(mode);
           }}
           onBusy={(busy) => {
             renderingRef.current = busy;

@@ -8,6 +8,7 @@ import { traceLighting } from './traceLighting';
 import { reflectionGuides } from './reflectionGuides';
 import { traceGuides, type DenoiseGuides } from './traceGuides';
 import { temporalDiffuse } from './temporalDiffuse';
+import { traceUpsample } from './traceUpsample';
 import { imageLook } from './imageLook';
 import { traceResources } from './traceResources';
 import { prepareTraceMaterials } from './traceMaterials';
@@ -15,16 +16,27 @@ import { prepareWithin, traceWaitWatchdog } from './tracePreparation';
 import { traceDiagnostics } from './traceDiagnostics';
 import { yieldRenderWork } from './renderYield';
 import { stillFrameTracker } from './stillFrame';
+import { scaledTraceSize } from './animationRender';
 
 export type RenderJobOptions = {
   width: number;
   samples: number;
+  /** Optional per-frame sample override (e.g. lower samples on moving frames, higher on holds). */
+  frameTargetSamples?: (frame: number) => number;
   denoise?: boolean;
   bounces?: number;
   /** Opt in only when applyFrame reports every scene change. */
   reuseStillFrames?: boolean;
   /** Camera-motion diffuse lighting history; does not alter ray sampling. */
   temporal?: boolean;
+  /** Temporal blend factor for diffuse stabilization (default 0.6). */
+  temporalWeight?: number;
+  /** Internal path-tracing scale (0.5..1). Full-res albedo/edges are restored via joint upsampling. */
+  renderScale?: number;
+  /** Secondary glossy roughness clamp (0..1) to suppress fireflies in fast animation renders. */
+  filterGlossyFactor?: number;
+  /** Already-completed frames to skip when resuming a PNG sequence export. */
+  skipFrames?: ReadonlySet<number>;
 };
 export type RenderFrameTiming = {
   frame: number;
@@ -38,10 +50,13 @@ export type RenderFrameTiming = {
   presentationGpuMs: number;
 };
 export type RenderJobDiagnostics = {
-  backend: 'WebGL2';
+  backend: 'WebGL2' | 'WebGL2-Raster';
   temporal: { enabled: boolean; bytes: number; accumulatedFrames: number };
   width: number;
   height: number;
+  renderScale?: number;
+  traceWidth?: number;
+  traceHeight?: number;
   targetSamples: number;
   bounces: number;
   sceneUpdates: number;
@@ -149,7 +164,16 @@ export async function renderFrames(
   let disposeSnapshotGeometry: (() => void) | undefined;
   const { width, samples: target } = options,
     height = Math.max(1, Math.round(width / snapshot.aspect));
+  const effectiveScale =
+    options.denoise !== false && options.renderScale !== undefined
+      ? Math.max(0.5, Math.min(1, options.renderScale))
+      : 1;
+  const traceSize = scaledTraceSize(width, height, effectiveScale);
+  const traceWidth = traceSize.width,
+    traceHeight = traceSize.height;
+  const upscaling = traceWidth < width || traceHeight < height;
   const bounces = options.bounces ?? 16;
+  const filterGlossyFactor = Math.max(0, Math.min(1, options.filterGlossyFactor ?? 0));
   const started = performance.now();
   const diagnostics = traceDiagnostics();
   let sceneUpdates = 0,
@@ -158,16 +182,22 @@ export async function renderFrames(
     sceneUpdateMs = 0;
   const recentFrames: RenderFrameTiming[] = [];
   const denoise = traceLighting();
-  const temporal = options.temporal && options.denoise !== false ? temporalDiffuse() : undefined;
+  const temporal =
+    options.temporal && options.denoise !== false
+      ? temporalDiffuse({ historyWeight: options.temporalWeight })
+      : undefined;
   const stabilizeDiffuse = temporal
     ? (surface: THREE.WebGLRenderTarget, guide: DenoiseGuides) =>
         temporal.draw(renderer!, surface, guide, snapshot.camera)
     : undefined;
   const reflections = reflectionGuides();
   const guides = traceGuides();
+  const fullGuides = upscaling ? traceGuides() : undefined;
+  const upsample = upscaling ? traceUpsample() : undefined;
   const look = imageLook(snapshot.look);
   let filtered: THREE.WebGLRenderTarget | undefined;
   let frame = 0;
+  let frameTarget = target;
   let frameSampled = false;
   const check = () => {
     if (signal.aborted) throw new DOMException('Renderöinti keskeytettiin.', 'AbortError');
@@ -176,8 +206,8 @@ export async function renderFrames(
     onProgress({
       phase,
       detail,
-      samples: frameSampled ? Math.min(target, Math.floor(tracer?.samples ?? 0)) : 0,
-      target,
+      samples: frameSampled ? Math.min(frameTarget, Math.floor(tracer?.samples ?? 0)) : 0,
+      target: frameTarget,
       elapsed: (performance.now() - started) / 1000,
       width,
       height,
@@ -192,7 +222,10 @@ export async function renderFrames(
         },
         width,
         height,
-        targetSamples: target,
+        renderScale: effectiveScale,
+        traceWidth,
+        traceHeight,
+        targetSamples: frameTarget,
         bounces,
         sceneUpdates,
         cameraUpdates,
@@ -248,11 +281,12 @@ export async function renderFrames(
     snapshot.scene.environment ??= environment;
     tracer = new WebGLPathTracer(renderer);
     resources = traceResources(tracer, diagnostics);
-    resources.resize(width, height);
-    tracer.tiles.set(Math.ceil(width / 256), Math.ceil(height / 256));
+    resources.resize(traceWidth, traceHeight);
+    const tileSide = frames > 1 ? 384 : 256;
+    tracer.tiles.set(Math.ceil(traceWidth / tileSide), Math.ceil(traceHeight / tileSide));
     tracer.bounces = bounces;
     tracer.transmissiveBounces = Math.min(12, Math.max(4, bounces));
-    tracer.filterGlossyFactor = 0;
+    tracer.filterGlossyFactor = filterGlossyFactor;
     tracer.renderScale = 1;
     tracer.minSamples = 1;
     tracer.fadeDuration = 0;
@@ -309,7 +343,11 @@ export async function renderFrames(
     };
     let checkedFirstSample = false;
     const waiting = traceWaitWatchdog();
-    queue = gpuQueue(renderer.getContext() as WebGL2RenderingContext);
+    queue = gpuQueue(
+      renderer.getContext() as WebGL2RenderingContext,
+      frames > 1 ? { targetMs: 48, maxTiles: 16 } : undefined,
+    );
+    const cpuBatchLimitMs = frames > 1 ? 14 : 6;
     const drain = async () => {
       while (!queue!.ready()) {
         check();
@@ -327,7 +365,18 @@ export async function renderFrames(
     };
     const stillFrame = stillFrameTracker();
     stillFrame(snapshot.camera, false);
+    let hasRenderedCanvas = false;
+    let lastReusedYield = performance.now();
     for (frame = 0; frame < frames; frame++) {
+      frameTarget = Math.max(
+        1,
+        Math.min(65536, Math.round(options.frameTargetSamples?.(frame) ?? target)),
+      );
+      if (options.skipFrames?.has(frame)) {
+        temporal?.invalidate();
+        hasRenderedCanvas = false;
+        continue;
+      }
       const frameStarted = frame === 0 ? started : performance.now();
       const beforeGPU = queue.timings;
       let firstSampleMs = 0;
@@ -336,16 +385,13 @@ export async function renderFrames(
       previewSample = 0;
       lastPreview = 0;
       if (frame > 0) {
-        report('preparing', 'Valmistellaan seuraavan ruudun kameraa ja objekteja');
-        await yieldRenderUI(signal);
         const geometryChanged = applyFrame(frame);
         const same = stillFrame(snapshot.camera, geometryChanged);
-        if (options.reuseStillFrames && same) {
+        if (options.reuseStillFrames && same && hasRenderedCanvas) {
           // The previous fully denoised canvas is still valid. Encode a frame
           // at the next timestamp, without tracing/denoising the same image again.
           const writingStarted = performance.now();
           frameSampled = true;
-          report('saving', 'Tallennetaan pysähdyksen valmista kuvaa');
           await saveFrame(renderer.domElement, frame);
           check();
           reusedFrames++;
@@ -361,11 +407,16 @@ export async function renderFrames(
             presentationGpuMs: 0,
           });
           if (recentFrames.length > 8) recentFrames.shift();
-          report('saving', 'Pysähdyksen ruutu tallennettu');
-          onPreview?.(renderer.domElement, { frame, samples: target, complete: true });
-          await yieldRenderUI(signal);
+          const now = performance.now();
+          if (frame === frames - 1 || now - lastReusedYield >= 120) {
+            report('saving', 'Pysähdyksen valmis kuva käytetään uudelleen');
+            onPreview?.(renderer.domElement, { frame, samples: frameTarget, complete: true });
+            await yieldRenderUI(signal);
+            lastReusedYield = performance.now();
+          }
           continue;
         }
+        report('preparing', 'Valmistellaan seuraavan ruudun kameraa ja objekteja');
         if (geometryChanged) {
           temporal?.invalidate();
           snapshot.scene.updateMatrixWorld(true);
@@ -377,11 +428,12 @@ export async function renderFrames(
         }
         denoise.clear();
         guides.invalidate();
+        fullGuides?.invalidate();
         reflections.invalidate();
         waiting.reset();
       }
       const sampleStarted = performance.now();
-      while (!frameSampled || tracer.samples < target) {
+      while (!frameSampled || tracer.samples < frameTarget) {
         await yieldRenderWork(signal);
         check();
         if (document.hidden) {
@@ -420,7 +472,7 @@ export async function renderFrames(
         let submitted = 0;
         for (
           let tile = 0;
-          tile < queue.tiles && (!frameSampled || tracer.samples < target);
+          tile < queue.tiles && (!frameSampled || tracer.samples < frameTarget);
           tile++
         ) {
           const before = frameSampled ? Math.floor(tracer.samples) : 0;
@@ -435,8 +487,8 @@ export async function renderFrames(
                 renderer!,
                 snapshot.scene,
                 snapshot.camera,
-                width,
-                height,
+                traceWidth,
+                traceHeight,
               );
               denoise.observe(renderer!, tracer!.target, samples, guide.albedo);
             });
@@ -444,7 +496,7 @@ export async function renderFrames(
           if (
             onPreview &&
             samples > before &&
-            samples < target &&
+            samples < frameTarget &&
             (previewSample === 0 || performance.now() - lastPreview >= 750)
           ) {
             // Reuse the export canvas: no second trace, PNG encoding or pixel
@@ -456,7 +508,7 @@ export async function renderFrames(
             previewSample = samples;
             lastPreview = performance.now();
           }
-          if (performance.now() - batchStart >= 6) break;
+          if (performance.now() - batchStart >= cpuBatchLimitMs) break;
         }
         queue.submit(submitted);
         if (!checkedFirstSample && tracer.samples >= 1) {
@@ -471,25 +523,58 @@ export async function renderFrames(
         'saving',
         options.denoise !== false ? 'Viimeistellään ja tallennetaan ruutua' : 'Tallennetaan ruutua',
       );
-      await yieldRenderUI(signal);
       queue.begin();
       queue.measure('presentation', () => {
         if (options.denoise !== false) {
-          const guide = guides.ensure(renderer!, snapshot.scene, snapshot.camera, width, height);
-          guide.reflection = reflections.ensure(renderer!, tracer!, width, height);
-          if (look.active) {
-            filtered ??= new THREE.WebGLRenderTarget(width, height, {
-              type: THREE.HalfFloatType,
-              depthBuffer: false,
-            });
-            denoise.draw(renderer!, tracer!.target, target, guide, filtered, stabilizeDiffuse);
-            look.draw(renderer!, filtered.texture);
-          } else denoise.draw(renderer!, tracer!.target, target, guide, null, stabilizeDiffuse);
+          const guide = guides.ensure(
+            renderer!,
+            snapshot.scene,
+            snapshot.camera,
+            traceWidth,
+            traceHeight,
+          );
+          guide.reflection = reflections.ensure(renderer!, tracer!, traceWidth, traceHeight);
+          const outputTarget = look.active
+            ? (filtered ??= new THREE.WebGLRenderTarget(width, height, {
+                type: THREE.HalfFloatType,
+                depthBuffer: false,
+              }))
+            : null;
+          if (upscaling && fullGuides && upsample) {
+            const highGuide = fullGuides.ensure(
+              renderer!,
+              snapshot.scene,
+              snapshot.camera,
+              width,
+              height,
+            );
+            denoise.draw(
+              renderer!,
+              tracer!.target,
+              frameTarget,
+              guide,
+              null,
+              stabilizeDiffuse,
+              (diffuseTex, specularTex) =>
+                upsample.draw(renderer!, diffuseTex, specularTex, guide, highGuide, outputTarget),
+            );
+          } else {
+            denoise.draw(
+              renderer!,
+              tracer!.target,
+              frameTarget,
+              guide,
+              outputTarget,
+              stabilizeDiffuse,
+            );
+          }
+          if (look.active && outputTarget) look.draw(renderer!, outputTarget.texture);
         } else look.draw(renderer!, tracer!.target.texture);
       });
       queue.submit();
       await drain();
       check();
+      hasRenderedCanvas = true;
       const writingStarted = performance.now();
       await saveFrame(renderer.domElement, frame);
       check();
@@ -505,9 +590,10 @@ export async function renderFrames(
       });
       if (recentFrames.length > 8) recentFrames.shift();
       report('saving', 'Ruutu tallennettu');
-      onPreview?.(renderer.domElement, { frame, samples: target, complete: true });
+      onPreview?.(renderer.domElement, { frame, samples: frameTarget, complete: true });
       // Let even the last frame paint before releasing this WebGL context.
-      await yieldRenderUI(signal);
+      if (frame === frames - 1 || frames === 1) await yieldRenderUI(signal);
+      else await yieldRenderWork(signal);
     }
   } finally {
     queue?.dispose();
@@ -515,9 +601,11 @@ export async function renderFrames(
     else tracer?.dispose();
     disposeSnapshotGeometry?.();
     temporal?.dispose();
+    upsample?.dispose();
     denoise.dispose();
     reflections.dispose();
     guides.dispose();
+    fullGuides?.dispose();
     look.dispose();
     filtered?.dispose();
     environment?.dispose();

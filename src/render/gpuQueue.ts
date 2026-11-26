@@ -1,10 +1,20 @@
+export type GpuQueueOptions = {
+  /** Target GPU batch duration in milliseconds (higher saturates GPU better offline). */
+  targetMs?: number;
+  /** Maximum tiles submitted in a single GPU batch. */
+  maxTiles?: number;
+};
+
 /** One bounded batch in flight. Timestamp spans distinguish ray work from
  * presentation without nested GPU queries; unsupported/disjoint timers report
  * CPU submission separately, never pretend it is GPU execution time. */
-export function gpuQueue(gl: WebGL2RenderingContext) {
+export function gpuQueue(gl: WebGL2RenderingContext, options: GpuQueueOptions = {}) {
   type Kind = 'path' | 'presentation';
   let pending: WebGLSync | null = null;
   const timer = gl.getExtension?.('EXT_disjoint_timer_query_webgl2');
+  const targetBatchMs = options.targetMs ?? (timer ? 12 : 20);
+  const maxTiles = options.maxTiles ?? 8;
+  const stallLimitMs = Math.max(250, targetBatchMs * 5);
   const queries: { query: WebGLQuery; kind: Kind }[] = [];
   let active = false,
     batch = false,
@@ -99,10 +109,10 @@ export function gpuQueue(gl: WebGL2RenderingContext) {
         totals.timedBatches++;
       }
       discardQueries();
-      if (gpuMs < 250) {
+      if (gpuMs < stallLimitMs) {
         const measured = gpuMs / submitted;
         tileMs = tileMs ? tileMs * 0.65 + measured * 0.35 : measured;
-        const desired = Math.max(1, Math.min(8, Math.ceil((timer ? 12 : 20) / tileMs)));
+        const desired = Math.max(1, Math.min(maxTiles, Math.ceil(targetBatchMs / tileMs)));
         tiles = Math.min(tiles + 1, desired);
       } else tiles = 1;
       return true;

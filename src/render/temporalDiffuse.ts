@@ -25,7 +25,8 @@ export function compatibleHistoryCamera(
  * transmission stay current-frame. Reproject illumination, never surface grain.
  * Animated geometry invalidates the entire history until object motion vectors
  * exist; that is preferable to dragging old shadows behind moving objects. */
-export function temporalDiffuse() {
+export function temporalDiffuse(options: { historyWeight?: number } = {}) {
+  const historyWeight = Math.max(0, Math.min(0.85, options.historyWeight ?? 0.6));
   let history: THREE.WebGLRenderTarget | undefined, next: THREE.WebGLRenderTarget | undefined;
   let albedo: THREE.WebGLRenderTarget | undefined, normal: THREE.WebGLRenderTarget | undefined;
   let valid = false,
@@ -45,6 +46,7 @@ export function temporalDiffuse() {
       previousAlbedo: { value: null },
       previousNormal: { value: null },
       valid: { value: false },
+      historyWeight: { value: historyWeight },
       projectionInverse: { value: new THREE.Matrix4() },
       previousProjectionInverse: { value: new THREE.Matrix4() },
       currentToPreviousView: { value: new THREE.Matrix4() },
@@ -55,6 +57,7 @@ export function temporalDiffuse() {
       varying vec2 vUv;
       uniform sampler2D current, albedo, normal, history, previousAlbedo, previousNormal;
       uniform bool valid;
+      uniform float historyWeight;
       uniform mat4 projectionInverse, previousProjectionInverse, currentToPreviousView, previousProjection;
       vec3 pointAt(vec2 uv, float depth, mat4 inverseProjection) {
         vec4 a = inverseProjection * vec4(uv * 2.0 - 1.0, -1.0, 1.0);
@@ -118,7 +121,7 @@ export function temporalDiffuse() {
         // residual changes without spatially blurring the current albedo.
         vec3 extent=max(3.0*sigma,abs(currentLight)*0.08+vec3(0.002));
         oldLight=clamp(oldLight,max(vec3(0.0),mean-extent),mean+extent);
-        gl_FragColor=vec4(mix(currentLight,oldLight,0.6*accepted)*reflectance(a.rgb),source.a);
+        gl_FragColor=vec4(mix(currentLight,oldLight,historyWeight*accepted)*reflectance(a.rgb),source.a);
       }
     `,
   });

@@ -14,8 +14,11 @@ import {
   animationRenderPlan,
   animationRenderPosition,
   animationResolutions,
+  classifyAnimationFrames,
   poseAnimationFrame,
+  scaledTraceSize,
 } from './animationRender';
+import { inspectResumePngDirectory } from './animationOutput';
 import { prepareTraceMaterials } from './traceMaterials';
 
 const options = {
@@ -116,5 +119,62 @@ describe('offline camera animation', () => {
       geometry.dispose();
       material.dispose();
     }
+  });
+  it('computes even scaled trace dimensions and rejects invalid fast-pipeline options', () => {
+    expect(scaledTraceSize(1920, 1080, 1)).toEqual({ width: 1920, height: 1080 });
+    expect(scaledTraceSize(1920, 1080, 0.75)).toEqual({ width: 1440, height: 810 });
+    expect(scaledTraceSize(1920, 1080, 0.5)).toEqual({ width: 960, height: 540 });
+    expect(scaledTraceSize(1280, 720, 0.75)).toEqual({ width: 960, height: 540 });
+    expect(
+      animationRenderPlan(
+        {
+          ...options,
+          engine: 'pbr',
+          supersample: 1.5,
+          renderScale: 0.75,
+          motionSamples: 16,
+          filterGlossy: 0.5,
+        },
+        23,
+      ).frames,
+    ).toBe(690);
+    for (const patch of [
+      { renderScale: 0.25 },
+      { renderScale: 1.5 },
+      { motionSamples: 0 },
+      { filterGlossy: -0.1 },
+      { filterGlossy: 2 },
+      { supersample: 4 as unknown as 2 },
+      { engine: 'invalid' as unknown as 'trace' },
+    ])
+      expect(() => animationRenderPlan({ ...options, ...patch }, 23)).toThrow();
+  });
+  it('classifies moving, still-anchor and reused frames accurately on kamerakierros', () => {
+    const project = parseProject(readFileSync('public/examples/kamerakierros.nivo', 'utf8'));
+    const data = project.animation!,
+      clip = data.clips[0];
+    const plan = animationRenderPlan({ ...options, start: 0, end: 5, fps: 24 }, clip.duration);
+    const summary = classifyAnimationFrames(data, clip, plan);
+    expect(summary.kinds).toHaveLength(plan.frames);
+    expect(summary.moving + summary.still + summary.reused).toBe(plan.frames);
+    expect(summary.still).toBeGreaterThan(0);
+    expect(summary.reused).toBeGreaterThan(0);
+    expect(summary.moving).toBeGreaterThan(0);
+    expect(summary.kinds[0]).toBe('still');
+    expect(summary.kinds[1]).toBe('reused');
+  });
+  it('detects existing PNG frames when resuming an interrupted directory export', async () => {
+    const mockDir = {
+      async *entries() {
+        yield ['render.json', { kind: 'file' }];
+        yield ['frame-000000.png', { kind: 'file' }];
+        yield ['frame-000001.png', { kind: 'file' }];
+        yield ['frame-000012.png', { kind: 'file' }];
+        yield ['other.png', { kind: 'file' }];
+        yield ['frame-000005.png', { kind: 'directory' }];
+      },
+    } as unknown as FileSystemDirectoryHandle;
+    const { existingFrames } = await inspectResumePngDirectory(mockDir);
+    expect([...existingFrames].sort((a, b) => a - b)).toEqual([0, 1, 12]);
   });
 });

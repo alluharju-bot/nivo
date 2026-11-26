@@ -29,17 +29,99 @@ export const animationResolutions = [
   { name: 'QHD', width: 2560, height: 1440 },
   { name: '4K UHD', width: 3840, height: 2160 },
 ] as const;
+export type AnimationRenderEngine = 'trace' | 'pbr';
 export type AnimationRenderSettings = {
+  engine?: AnimationRenderEngine;
   width: number;
   height: number;
   fps: number;
   start: number;
   end: number;
   samples: number;
+  motionSamples?: number;
   denoise: boolean;
   bounces?: number;
   temporal?: boolean;
+  renderScale?: number;
+  filterGlossy?: number;
+  supersample?: 1 | 1.5 | 2;
 };
+
+/** Compute even internal trace dimensions when tracing lighting at reduced scale. */
+export function scaledTraceSize(width: number, height: number, scale = 1) {
+  if (!Number.isFinite(scale) || scale >= 0.999) return { width, height };
+  const clamped = Math.max(0.5, Math.min(1, scale));
+  return {
+    width: Math.max(64, Math.min(width, Math.round((width * clamped) / 2) * 2)),
+    height: Math.max(64, Math.min(height, Math.round((height * clamped) / 2) * 2)),
+  };
+}
+
+export type AnimationFrameKind = 'moving' | 'still' | 'reused';
+export type AnimationFrameSummary = {
+  kinds: AnimationFrameKind[];
+  moving: number;
+  still: number;
+  reused: number;
+};
+
+/** Classify every planned frame so the UI can preview workload and the renderer
+ * can allocate higher sample counts to reused still holds than moving frames. */
+export function classifyAnimationFrames(
+  data: AnimationData,
+  clip: AnimationClip,
+  plan: { frames: number; time: (index: number) => number },
+): AnimationFrameSummary {
+  const kinds: AnimationFrameKind[] = [];
+  if (!clip.camera?.keys.length || plan.frames <= 0) {
+    return { kinds, moving: 0, still: 0, reused: 0 };
+  }
+  const sameVec = (a: readonly number[], b: readonly number[]) =>
+    a.length === b.length && a.every((v, i) => v === b[i]);
+  const sameMatrices = (a: Map<string, Matrix4>, b: Map<string, Matrix4>) => {
+    if (a.size !== b.size) return false;
+    for (const [id, m] of a) {
+      const other = b.get(id);
+      if (!other || !m.equals(other)) return false;
+    }
+    return true;
+  };
+  const poses = Array.from({ length: plan.frames }, (_, i) => {
+    const t = plan.time(i);
+    return {
+      camera: evaluateCamera(clip.camera, t),
+      bodies: evaluateAnimation(data, clip, t).bodyMatrices,
+    };
+  });
+  const equalPose = (i: number, j: number) => {
+    const a = poses[i],
+      b = poses[j];
+    if (!a.camera || !b.camera) return false;
+    return (
+      a.camera.focalLength === b.camera.focalLength &&
+      sameVec(a.camera.position, b.camera.position) &&
+      sameVec(a.camera.target, b.camera.target) &&
+      sameMatrices(a.bodies, b.bodies)
+    );
+  };
+  let moving = 0,
+    still = 0,
+    reused = 0;
+  for (let i = 0; i < plan.frames; i++) {
+    if (i > 0 && equalPose(i, i - 1)) {
+      kinds.push('reused');
+      reused++;
+    } else if (plan.frames === 1 || (i + 1 < plan.frames && equalPose(i, i + 1))) {
+      kinds.push('still');
+      still++;
+    } else {
+      kinds.push('moving');
+      moving++;
+    }
+  }
+  return { kinds, moving, still, reused };
+}
+
 export function animationRenderPlan(settings: AnimationRenderSettings, duration: number) {
   const { width, height, fps, start, end, samples } = settings;
   if (
@@ -63,13 +145,38 @@ export function animationRenderPlan(settings: AnimationRenderSettings, duration:
     duration > 3600
   )
     throw new Error('Valitse klipin sisällä oleva aikaväli.');
+  if (settings.engine !== undefined && !['trace', 'pbr'].includes(settings.engine))
+    throw new Error('Tuntematon renderöintitapa.');
   if (!Number.isInteger(samples) || samples < 1 || samples > 65536)
     throw new Error('Näytemäärän tulee olla 1–65536.');
+  if (
+    settings.motionSamples !== undefined &&
+    (!Number.isInteger(settings.motionSamples) ||
+      settings.motionSamples < 1 ||
+      settings.motionSamples > 65536)
+  )
+    throw new Error('Liikkeen näytemäärän tulee olla 1–65536.');
   if (
     settings.bounces !== undefined &&
     (!Number.isInteger(settings.bounces) || settings.bounces < 1 || settings.bounces > 16)
   )
     throw new Error('Valon kimmokkeiden määrän tulee olla 1–16.');
+  if (
+    settings.renderScale !== undefined &&
+    (!Number.isFinite(settings.renderScale) ||
+      settings.renderScale < 0.5 ||
+      settings.renderScale > 1)
+  )
+    throw new Error('Valaistuksen tarkkuuden tulee olla 50–100 %.');
+  if (
+    settings.filterGlossy !== undefined &&
+    (!Number.isFinite(settings.filterGlossy) ||
+      settings.filterGlossy < 0 ||
+      settings.filterGlossy > 1)
+  )
+    throw new Error('Kiillon suodatusarvon tulee olla 0–1.');
+  if (settings.supersample !== undefined && ![1, 1.5, 2].includes(settings.supersample))
+    throw new Error('Valitse tuettu PBR-reunanpehmennys (1×, 1,5× tai 2×).');
   const frames = Math.ceil((end - start) * fps - 1e-8);
   return { frames, time: (index: number) => start + index / fps, duration: frames / fps };
 }

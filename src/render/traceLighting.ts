@@ -50,6 +50,7 @@ export function traceLighting() {
       guides?: DenoiseGuides,
       output: THREE.WebGLRenderTarget | null = null,
       stabilizeDiffuse?: (source: THREE.WebGLRenderTarget, guides: DenoiseGuides) => THREE.Texture,
+      compose?: (diffuse: THREE.Texture, specular: THREE.Texture) => void,
     ) {
       if (source.textures.length < 2) {
         filter.draw(renderer, source.texture, samples, guides, output, variance[0].texture);
@@ -83,9 +84,15 @@ export function traceLighting() {
         2,
         source.textures[1],
       );
-      material.uniforms.diffuse.value =
+      const diffuseTexture =
         stabilizeDiffuse && guides ? stabilizeDiffuse(filtered[0], guides) : filtered[0].texture;
-      material.uniforms.specular.value = filtered[1].texture;
+      const specularTexture = filtered[1].texture;
+      if (compose) {
+        compose(diffuseTexture, specularTexture);
+        return;
+      }
+      material.uniforms.diffuse.value = diffuseTexture;
+      material.uniforms.specular.value = specularTexture;
       const previous = renderer.getRenderTarget();
       try {
         renderer.setRenderTarget(output);

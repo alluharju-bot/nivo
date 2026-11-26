@@ -32,3 +32,39 @@ it('owns render resources independently of subsequent model, material and camera
   material.map!.dispose();
   material.dispose();
 });
+
+it('preserves preview lights for raster exports while omitting trace-only emitters', () => {
+  const scene = new THREE.Scene(),
+    camera = new THREE.PerspectiveCamera(38, 2);
+  const previewLight = new THREE.DirectionalLight('#ffffff', 2);
+  previewLight.userData.previewOnly = true;
+  const traceGroup = new THREE.Group();
+  traceGroup.visible = false;
+  traceGroup.userData.traceOnly = true;
+  scene.add(previewLight, traceGroup);
+  const raster = captureRenderScene(
+    scene,
+    camera,
+    2,
+    1,
+    THREE.ACESFilmicToneMapping,
+    undefined,
+    'raster',
+  );
+  expect(raster.scene.children).toHaveLength(1);
+  expect(raster.scene.children[0].userData.previewOnly).toBe(true);
+  raster.dispose();
+  const trace = captureRenderScene(
+    scene,
+    camera,
+    2,
+    1,
+    THREE.ACESFilmicToneMapping,
+    undefined,
+    'trace',
+  );
+  expect(trace.scene.children).toHaveLength(1);
+  expect(trace.scene.children[0].userData.traceOnly).toBe(true);
+  expect(trace.scene.children[0].visible).toBe(true);
+  trace.dispose();
+});

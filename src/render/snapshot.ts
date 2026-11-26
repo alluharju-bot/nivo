@@ -13,6 +13,8 @@ export type RenderSnapshot = {
   look?: ImageLookSettings;
   dispose: () => void;
 };
+export type SnapshotMode = 'trace' | 'raster';
+
 /** Own the copied resources so a model edit or leaving Render cannot alter an in-flight image. */
 export function captureRenderScene(
   scene: THREE.Scene,
@@ -21,12 +23,20 @@ export function captureRenderScene(
   exposure: number,
   toneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping,
   look?: ImageLookSettings,
+  mode: SnapshotMode = 'trace',
 ): RenderSnapshot {
   scene.updateMatrixWorld(true);
   camera.updateMatrixWorld(true);
   const snapshot = scene.clone(),
     resources = new Set<{ dispose: () => void }>();
-  omitPreviewLights(snapshot);
+  if (mode === 'trace') omitPreviewLights(snapshot);
+  else {
+    const traceOnly: THREE.Object3D[] = [];
+    snapshot.traverse((object) => {
+      if (object.userData.traceOnly) traceOnly.push(object);
+    });
+    traceOnly.forEach((object) => object.removeFromParent());
+  }
   const textures = new Map<THREE.Texture, THREE.Texture>();
   const copyTexture = (original: THREE.Texture) => {
     let texture = textures.get(original);

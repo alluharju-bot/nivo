@@ -722,7 +722,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       draw();
     },
     trace: progressive,
-    capture: async () => {
+    capture: async (mode: 'trace' | 'raster' = 'trace') => {
       await prepareWithin(Promise.all([environmentReady, library.ready()]), lifetime.signal);
       if (disposed) throw new Error('Renderöintinäkymä suljettiin ennen kuvan aloitusta.');
       return captureRenderScene(
@@ -732,6 +732,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
         renderer.toneMappingExposure,
         renderer.toneMapping,
         current().settings,
+        mode,
       );
     },
     appearance(ids: string[], appearance: Appearance) {
