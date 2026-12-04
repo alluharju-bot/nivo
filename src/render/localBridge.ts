@@ -4,20 +4,81 @@ import type { AnimationClip, AnimationData } from '../model/animation';
 import { evaluateAnimation } from '../model/animation';
 import { evaluateCamera } from '../model/cameraAnimation';
 import { defaultAppearance, emissionSettings } from '../model/materials';
-import { bounds, type Project } from '../model/project';
+import { bounds, type Body, type Project } from '../model/project';
+import type { RenderView } from '../model/renderViews';
 import { bodyVisible } from '../model/transforms';
 import { exportScene } from '../exchange/exportScene';
-import { classifyAnimationFrames, type AnimationRenderSettings } from './animationRender';
+import {
+  classifyAnimationFrames,
+  type AnimationRenderSettings,
+  type GpuDenoiserMode,
+} from './animationRender';
+import { partEmitterGroups } from './faceMaterials';
 import { studioOffsets, sunDefaults, sunDirection } from './lighting';
-import { spotEmitterFrame } from './lights';
-import { renderDefaults } from './scene';
+import { createTraceLights, spotEmitterFrame } from './lights';
+import { renderDefaults, type RenderSettings } from './scene';
 
 export const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:47291';
+const STORAGE_URL_KEY = 'nivo.gpuBridgeUrl';
+const STORAGE_TOKEN_KEY = 'nivo.gpuBridgeToken';
+
+export type LocalBridgeConfig = {
+  url: string;
+  token: string;
+};
+
+export function normalizeBridgeUrl(raw?: string): string {
+  const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_LOCAL_BRIDGE_URL;
+  if (!/^https?:\/\//i.test(trimmed)) return `http://${trimmed}`;
+  return trimmed;
+}
+
+export function getLocalBridgeConfig(): LocalBridgeConfig {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return {
+        url: normalizeBridgeUrl(window.localStorage.getItem(STORAGE_URL_KEY) || ''),
+        token: (window.localStorage.getItem(STORAGE_TOKEN_KEY) || '').trim(),
+      };
+    }
+  } catch {}
+  return { url: DEFAULT_LOCAL_BRIDGE_URL, token: '' };
+}
+
+export function setLocalBridgeConfig(config: Partial<LocalBridgeConfig>): LocalBridgeConfig {
+  const current = getLocalBridgeConfig();
+  const next: LocalBridgeConfig = {
+    url: config.url !== undefined ? normalizeBridgeUrl(config.url) : current.url,
+    token: config.token !== undefined ? config.token.trim() : current.token,
+  };
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (next.url === DEFAULT_LOCAL_BRIDGE_URL) window.localStorage.removeItem(STORAGE_URL_KEY);
+      else window.localStorage.setItem(STORAGE_URL_KEY, next.url);
+      if (!next.token) window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+      else window.localStorage.setItem(STORAGE_TOKEN_KEY, next.token);
+    }
+  } catch {}
+  return next;
+}
+
+function bridgeAuthHeaders(token?: string): Record<string, string> {
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function withBridgeToken(url: string, token?: string): string {
+  if (!token) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
 
 export type LocalBridgeHealth = {
   ok: boolean;
   version?: number;
   capabilities?: string[];
+  authRequired?: boolean;
+  lanMode?: boolean;
   blenderVersion?: string;
   backend?: string;
   device?: string;
@@ -42,18 +103,54 @@ export type LocalBridgeProgress = {
   diagnostics?: Record<string, unknown>;
 };
 
-/** Probe whether a user's local Nivo GPU Accelerator bridge is running on 127.0.0.1. */
+export type BridgeAreaLightSpec = {
+  id: string;
+  bodyId: string;
+  shape: 'RECTANGLE' | 'DISK';
+  position: number[];
+  direction: number[];
+  up: number[];
+  width: number;
+  height: number;
+  color: string;
+  intensity: number;
+};
+
+export type BridgeSpotLightSpec = {
+  id: string;
+  bodyId: string;
+  position: number[];
+  direction: number[];
+  angleDeg: number;
+  penumbra: number;
+  color: string;
+  intensity: number;
+};
+
+/** Probe whether a user's local (or LAN-configured) Nivo GPU Accelerator bridge is running. */
 export async function detectLocalGpuBridge(
-  baseUrl = DEFAULT_LOCAL_BRIDGE_URL,
+  baseUrl?: string,
   timeoutMs = 3000,
+  token?: string,
 ): Promise<LocalBridgeHealth | undefined> {
+  const cfg = getLocalBridgeConfig();
+  const targetUrl = normalizeBridgeUrl(baseUrl ?? cfg.url);
+  const authToken = token ?? cfg.token;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${baseUrl}/health`, {
+    const response = await fetch(`${targetUrl}/health`, {
       signal: controller.signal,
       cache: 'no-store',
+      headers: bridgeAuthHeaders(authToken),
     });
+    if (response.status === 401) {
+      return {
+        ok: false,
+        authRequired: true,
+        error: 'Parituskoodi (token) puuttuu tai on virheellinen.',
+      };
+    }
     if (!response.ok) return undefined;
     return (await response.json()) as LocalBridgeHealth;
   } catch {
@@ -78,15 +175,15 @@ export function packBridgePayload(
 }
 
 /** Fast deterministic 64-bit hex fingerprint for the exported GLB scene so the
- * local GPU bridge can reuse cached geometry/textures across test renders and
- * animation runs when no geometry, material, or object track changed. */
+ * local GPU bridge can reuse cached geometry/textures across test renders,
+ * still renders, and animation runs when no geometry, material, or object track changed. */
 export function computeSceneCacheKey(
   visibleBodies: Project['bodies'],
   meshesById: Map<string, BodyMesh>,
   assets: Project['assets'],
-  clip: AnimationClip,
-  groups: Project['groups'],
-  motions: Project['motions'],
+  clip?: AnimationClip,
+  groups?: Project['groups'],
+  motions?: Project['motions'],
 ): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
@@ -97,7 +194,7 @@ export function computeSceneCacheKey(
       h2 = Math.imul(h2 ^ (c + (i & 255)), 0x85ebca6b) >>> 0;
     }
   };
-  feed('nivo-glb-v2|');
+  feed('nivo-glb-v3|');
   for (const b of visibleBodies) {
     const m = meshesById.get(b.id);
     feed(
@@ -117,9 +214,9 @@ export function computeSceneCacheKey(
   for (const [key, asset] of Object.entries(assets ?? {})) {
     feed(`a:${key}:${asset.dataUrl?.length ?? 0}|`);
   }
-  if (clip.tracks.length) {
+  if (clip?.tracks.length) {
     feed(`tracks:${JSON.stringify(clip.tracks)}|`);
-    feed(`groups:${JSON.stringify(groups)}|`);
+    feed(`groups:${JSON.stringify(groups ?? null)}|`);
     feed(`motions:${JSON.stringify(motions ?? null)}|`);
   }
   return `s_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
@@ -129,11 +226,13 @@ export function computeSceneCacheKey(
 async function checkBridgeSceneCache(
   baseUrl: string,
   sceneHash: string,
+  token?: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
   try {
     const resp = await fetch(`${baseUrl}/scenes/${encodeURIComponent(sceneHash)}`, {
       cache: 'no-store',
+      headers: bridgeAuthHeaders(token),
       signal,
     });
     if (!resp.ok) return false;
@@ -158,24 +257,13 @@ function crossesCameraCut(clip: AnimationClip, t0: number, t1: number): boolean 
   return false;
 }
 
-/** Build exact Cycles job specification matching Nivo's lights, HDRI, camera poses, and holds. */
-export function buildLocalBridgeJobSpec(
-  project: Project,
-  meshes: BodyMesh[],
-  data: AnimationData,
-  clip: AnimationClip,
-  settings: AnimationRenderSettings,
-  plan: { frames: number; time: (index: number) => number },
-  format: 'mp4' | 'png',
-  name: string,
-  testTime?: number,
-  sceneHash?: string,
+/** Extract exact Nivo studio lighting, sun, spotlights (including painted faces),
+ * and analytic surface LED AREA/DISK lights for Cycles. */
+export function buildBridgeLighting(
+  visibleBodies: Body[],
+  meshesById: Map<string, BodyMesh>,
+  renderSettings: RenderSettings,
 ) {
-  const meshesById = new Map(meshes.map((m) => [m.id, m]));
-  const visibleBodies = project.bodies.filter(
-    (b) => bodyVisible(b, project.groups) && (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
-  );
-  const renderSettings = project.settings.render ?? renderDefaults;
   const box = bounds(visibleBodies);
   const a = new THREE.Vector3(...box.min),
     b = new THREE.Vector3(...box.max);
@@ -228,46 +316,147 @@ export function buildLocalBridgeJobSpec(
     softness: sunCfg.softness,
   };
 
-  // Extract model spotlights (surface LEDs are already exported as emissive meshes in GLB)
-  const spotLights: {
-    id: string;
-    bodyId: string;
-    position: number[];
-    direction: number[];
-    angleDeg: number;
-    penumbra: number;
-    color: string;
-    intensity: number;
-  }[] = [];
+  const spotLights: BridgeSpotLightSpec[] = [];
+  const areaLights: BridgeAreaLightSpec[] = [];
+  const analyticEmitterBodyIds: string[] = [];
+
   for (const body of visibleBodies) {
-    const emission = emissionSettings(
-      body.appearance ?? defaultAppearance(body.material),
-      body.color,
-    );
-    if (!emission.enabled || emission.intensity <= 0 || emission.type !== 'spot') continue;
     const meshData = meshesById.get(body.id);
     if (!meshData?.triangles.length) continue;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(meshData.vertices, 3));
-    geom.setIndex(meshData.triangles);
+    const fullGeom = new THREE.BufferGeometry();
+    fullGeom.setAttribute('position', new THREE.Float32BufferAttribute(meshData.vertices, 3));
+    fullGeom.setAttribute('normal', new THREE.Float32BufferAttribute(meshData.normals, 3));
+    fullGeom.setIndex(meshData.triangles);
+
     try {
-      const frame = spotEmitterFrame(body, geom, emission);
-      spotLights.push({
-        id: `spot-${body.id}`,
-        bodyId: body.id,
-        position: frame.position.clone().multiplyScalar(0.001).toArray(),
-        direction: frame.direction.clone().normalize().toArray(),
-        angleDeg: emission.angle,
-        penumbra: 0.35,
-        color: emission.color,
-        intensity: emission.intensity,
-      });
+      const emitterGroups = partEmitterGroups(fullGeom, body, meshData);
+      if (!emitterGroups.length) continue;
+
+      let surfaceRangeCount = 0;
+      let analyticSurfaceRangeCount = 0;
+      let spotIdx = 0;
+      let areaIdx = 0;
+
+      for (const range of emitterGroups) {
+        const emission = emissionSettings(
+          range.source.appearance ?? defaultAppearance(range.source.material),
+          range.source.color,
+        );
+        if (!emission.enabled || emission.intensity <= 0) continue;
+
+        const emitter = new THREE.BufferGeometry();
+        const verts = new Float32Array(range.indices.length * 3);
+        const norms = new Float32Array(range.indices.length * 3);
+        for (let i = 0; i < range.indices.length; i++) {
+          const vi = range.indices[i] * 3;
+          verts[i * 3] = meshData.vertices[vi];
+          verts[i * 3 + 1] = meshData.vertices[vi + 1];
+          verts[i * 3 + 2] = meshData.vertices[vi + 2];
+          norms[i * 3] = meshData.normals[vi];
+          norms[i * 3 + 1] = meshData.normals[vi + 1];
+          norms[i * 3 + 2] = meshData.normals[vi + 2];
+        }
+        emitter.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+        emitter.setAttribute('normal', new THREE.BufferAttribute(norms, 3));
+
+        try {
+          if (emission.type === 'spot') {
+            const frame = spotEmitterFrame(range.source, emitter, emission);
+            spotLights.push({
+              id: `spot-${body.id}-${spotIdx++}`,
+              bodyId: body.id,
+              position: frame.position.clone().multiplyScalar(0.001).toArray(),
+              direction: frame.direction.clone().normalize().toArray(),
+              angleDeg: emission.angle,
+              penumbra: 0.35,
+              color: emission.color,
+              intensity: emission.intensity,
+            });
+          } else {
+            surfaceRangeCount++;
+            const traceGroup = createTraceLights(range.source, emitter);
+            if (traceGroup.children.length > 0) {
+              analyticSurfaceRangeCount++;
+              for (const child of traceGroup.children) {
+                if (!(child instanceof THREE.RectAreaLight)) continue;
+                const isCircular = Boolean((child as { isCircular?: boolean }).isCircular);
+                const dir = new THREE.Vector3(0, 0, -1)
+                  .applyQuaternion(child.quaternion)
+                  .normalize();
+                const up = new THREE.Vector3(0, 1, 0).applyQuaternion(child.quaternion).normalize();
+                areaLights.push({
+                  id: `area-${body.id}-${areaIdx++}`,
+                  bodyId: body.id,
+                  shape: isCircular ? 'DISK' : 'RECTANGLE',
+                  position: child.position.clone().multiplyScalar(0.001).toArray(),
+                  direction: dir.toArray(),
+                  up: up.toArray(),
+                  width: Math.max(0.002, child.width * 0.001),
+                  height: Math.max(0.002, child.height * 0.001),
+                  color: emission.color,
+                  intensity: emission.intensity,
+                });
+              }
+            }
+          }
+        } finally {
+          emitter.dispose();
+        }
+      }
+
+      // Only suppress diffuse mesh emission if ALL surface emitter ranges on this body
+      // were promoted to analytic Cycles AREA/DISK lights.
+      if (surfaceRangeCount > 0 && analyticSurfaceRangeCount === surfaceRangeCount) {
+        analyticEmitterBodyIds.push(body.id);
+      }
     } finally {
-      geom.dispose();
+      fullGeom.dispose();
     }
   }
 
-  const spotBodyIds = new Set(spotLights.map((s) => s.bodyId));
+  return {
+    backgroundColor: bgColor,
+    environmentIntensity: envIntensity,
+    lightRotation: renderSettings.lightRotation ?? 0,
+    shadows: renderSettings.shadows ?? true,
+    studioPanels,
+    sun,
+    spotLights,
+    areaLights,
+    analyticEmitterBodyIds,
+    floor: {
+      visible: renderSettings.ground ?? true,
+      color: bgColor,
+      position: [center.x * 0.001, center.y * 0.001, (box.min[2] - extent * 0.001) * 0.001],
+      size: extent * 40 * 0.001,
+    },
+  };
+}
+
+/** Build exact Cycles job specification matching Nivo's lights, HDRI, camera poses, and holds. */
+export function buildLocalBridgeJobSpec(
+  project: Project,
+  meshes: BodyMesh[],
+  data: AnimationData,
+  clip: AnimationClip,
+  settings: AnimationRenderSettings,
+  plan: { frames: number; time: (index: number) => number },
+  format: 'mp4' | 'png',
+  name: string,
+  testTime?: number,
+  sceneHash?: string,
+) {
+  const meshesById = new Map(meshes.map((m) => [m.id, m]));
+  const visibleBodies = project.bodies.filter(
+    (b) => bodyVisible(b, project.groups) && (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
+  );
+  const renderSettings = project.settings.render ?? renderDefaults;
+  const lighting = buildBridgeLighting(visibleBodies, meshesById, renderSettings);
+
+  const dynamicLightBodyIds = new Set([
+    ...lighting.spotLights.map((s) => s.bodyId),
+    ...lighting.areaLights.map((a) => a.bodyId),
+  ]);
   const frameCount = testTime !== undefined ? 1 : plan.frames;
   const summary = testTime !== undefined ? undefined : classifyAnimationFrames(data, clip, plan);
   let lastAnchor = 0;
@@ -279,9 +468,9 @@ export function buildLocalBridgeJobSpec(
     const reuseOf = kind === 'reused' ? lastAnchor : null;
     if (kind !== 'reused') lastAnchor = i;
     const lightMatrices: Record<string, number[]> = {};
-    if (spotBodyIds.size && reuseOf === null) {
+    if (dynamicLightBodyIds.size && reuseOf === null) {
       const { bodyMatrices } = evaluateAnimation(data, clip, t);
-      for (const bid of spotBodyIds) {
+      for (const bid of dynamicLightBodyIds) {
         const m = bodyMatrices.get(bid);
         if (m) lightMatrices[bid] = Array.from(m.elements);
       }
@@ -323,10 +512,16 @@ export function buildLocalBridgeJobSpec(
         }
       }
     }
+    const frameSamples =
+      kind === 'moving' && settings.motionSamples && settings.motionSamples !== settings.samples
+        ? settings.motionSamples
+        : undefined;
     return {
       index: i,
       time: t,
       reuseOf,
+      moving: kind === 'moving',
+      samples: frameSamples,
       camera: {
         position: camera.position,
         target: camera.target,
@@ -339,7 +534,7 @@ export function buildLocalBridgeJobSpec(
   });
 
   return {
-    version: 2,
+    version: 3,
     sceneHash,
     name,
     width: settings.width,
@@ -348,37 +543,118 @@ export function buildLocalBridgeJobSpec(
     samples: settings.samples,
     bounces: settings.bounces ?? 8,
     denoise: settings.denoise,
+    denoiser: settings.denoiser ?? 'oidn-accurate',
+    animatedSeed: false,
     archGlass: true,
     agxContrast: true,
     bloom: settings.bloom ?? true,
     fastGi: settings.fastGi ?? false,
     motionBlur: settings.motionBlur ?? false,
     dof: settings.dof ?? false,
+    bevelMm: settings.bevelMm ?? 0,
+    physicalSky: settings.physicalSky ?? false,
+    verticalShift: settings.verticalShift ?? false,
     format,
     exposure: renderSettings.exposure ?? 1,
     look: renderSettings.look ?? 'standard',
-    lighting: {
-      backgroundColor: bgColor,
-      environmentIntensity: envIntensity,
-      lightRotation: renderSettings.lightRotation ?? 0,
-      studioPanels,
-      sun,
-      spotLights,
-      floor: {
-        visible: renderSettings.ground ?? true,
-        color: bgColor,
-        position: [center.x * 0.001, center.y * 0.001, (box.min[2] - extent * 0.001) * 0.001],
-        size: extent * 40 * 0.001,
+    lookStrength: renderSettings.lookStrength ?? 0.5,
+    lighting,
+    frames,
+  };
+}
+
+export type LocalGpuStillOptions = {
+  bodies: Body[];
+  meshes: BodyMesh[];
+  assets?: Project['assets'];
+  settings: RenderSettings;
+  views: {
+    name?: string;
+    position: [number, number, number];
+    target: [number, number, number];
+    focalLength: number;
+  }[];
+  width: number;
+  height: number;
+  samples: number;
+  bounces?: number;
+  denoise?: boolean;
+  denoiser?: GpuDenoiserMode;
+  bloom?: boolean;
+  fastGi?: boolean;
+  dof?: boolean;
+  bevelMm?: number;
+  physicalSky?: boolean;
+  verticalShift?: boolean;
+  name: string;
+};
+
+/** Build a Cycles v3 job spec for one or more high-resolution still views from RenderStage. */
+export function buildLocalBridgeStillJobSpec(options: LocalGpuStillOptions, sceneHash?: string) {
+  const meshesById = new Map(options.meshes.map((m) => [m.id, m]));
+  const visibleBodies = options.bodies.filter(
+    (b) => (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
+  );
+  const lighting = buildBridgeLighting(visibleBodies, meshesById, options.settings);
+  const usedNames = new Set<string>();
+  const frames = options.views.map((view, idx) => {
+    const rawSlug = (view.name || `view-${idx + 1}`)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9äöå_-]+/gi, '-')
+      .replace(/^-+|-+$/g, '');
+    let fname = `${String(idx + 1).padStart(2, '0')}-${rawSlug || 'kuva'}.png`;
+    while (usedNames.has(fname))
+      fname = `${String(idx + 1).padStart(2, '0')}-${idx}-${rawSlug || 'kuva'}.png`;
+    usedNames.add(fname);
+    return {
+      index: idx,
+      time: 0,
+      reuseOf: null as number | null,
+      moving: false,
+      filename: options.views.length > 1 ? fname : undefined,
+      camera: {
+        position: [...view.position],
+        target: [...view.target],
+        focalLength: view.focalLength,
       },
-    },
+    };
+  });
+
+  return {
+    version: 3,
+    sceneHash,
+    name: options.name,
+    width: options.width,
+    height: options.height,
+    fps: 24,
+    samples: options.samples,
+    bounces: options.bounces ?? 8,
+    denoise: options.denoise ?? true,
+    denoiser: options.denoiser ?? 'oidn-accurate',
+    animatedSeed: false,
+    archGlass: true,
+    agxContrast: true,
+    bloom: options.bloom ?? true,
+    fastGi: options.fastGi ?? false,
+    motionBlur: false,
+    dof: options.dof ?? false,
+    bevelMm: options.bevelMm ?? 1.0,
+    physicalSky: options.physicalSky ?? true,
+    verticalShift: options.verticalShift ?? false,
+    format: 'png' as const,
+    exposure: options.settings.exposure ?? 1,
+    look: options.settings.look ?? 'standard',
+    lookStrength: options.settings.lookStrength ?? 0.5,
+    lighting,
     frames,
   };
 }
 
 /** Build a compact GLB for the local Cycles GPU bridge: deduplicates
  * roughnessMap/metalnessMap merges on dielectric materials (metalness === 0)
- * and encodes opaque color/normal/roughness textures as JPEG so large rooms
- * export in ~2 seconds (~10–25 MB) instead of 350+ MB of duplicate PNGs. */
+ * and JPEG-encodes ONLY opaque diffuse/color textures while keeping tangent-space
+ * normal maps and roughness maps lossless PNG so glossy reflections stay crisp. */
 async function exportBridgeGlb(
   bodies: Project['bodies'],
   meshes: BodyMesh[],
@@ -409,11 +685,9 @@ async function exportBridgeGlb(
           mat.metalnessMap = mat.roughnessMap;
         }
         const opaque = !mat.transparent && !mat.alphaMap && mat.alphaTest === 0;
+        // JPEG-compress only opaque color maps; keep normal & roughness maps lossless PNG
+        // so 8x8 DCT blocks never distort reflections or wood/metal micro-detail.
         if (mat.map && opaque) mat.map.userData.mimeType = 'image/jpeg';
-        if (mat.normalMap) mat.normalMap.userData.mimeType = 'image/jpeg';
-        if (mat.roughnessMap && mat.metalnessMap === mat.roughnessMap) {
-          mat.roughnessMap.userData.mimeType = 'image/jpeg';
-        }
       }
     });
     const buffer = (await new GLTFExporter().parseAsync(scene.root, {
@@ -428,37 +702,43 @@ async function exportBridgeGlb(
   }
 }
 
-/** Upload scene + job to the local GPU bridge, stream live progress/preview, and return final Blob. */
-export async function runLocalGpuRender(
-  project: Project,
-  meshes: BodyMesh[],
-  data: AnimationData,
-  clip: AnimationClip,
-  settings: AnimationRenderSettings,
-  plan: { frames: number; time: (index: number) => number },
-  format: 'mp4' | 'png',
-  safeName: string,
-  signal: AbortSignal,
-  onProgress: (progress: LocalBridgeProgress) => void,
-  onPreviewCanvas?: (canvas: HTMLCanvasElement, frame: number) => void,
-  testTime?: number,
-  baseUrl = DEFAULT_LOCAL_BRIDGE_URL,
-): Promise<{ blob: Blob; filename: string; mime: string; diagnostics?: Record<string, unknown> }> {
-  signal.throwIfAborted();
-  // Match createRenderScene: only render visible bodies that have triangle geometry.
-  const meshesById = new Map(meshes.map((m) => [m.id, m]));
-  const visibleBodies = project.bodies.filter(
-    (b) => bodyVisible(b, project.groups) && (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
-  );
-  const sceneHash = computeSceneCacheKey(
+/** Shared transport helper: uploads (or reuses cached) GLB, streams SSE progress & preview, returns result Blob. */
+async function executeBridgeJob(params: {
+  visibleBodies: Body[];
+  meshes: BodyMesh[];
+  assets?: Project['assets'];
+  sceneHash: string;
+  jobSpec: Record<string, unknown>;
+  exportOptions?: {
+    animation?: AnimationData;
+    groups?: Project['groups'];
+    motions?: Project['motions'];
+  };
+  defaultFilename: string;
+  signal: AbortSignal;
+  onProgress: (progress: LocalBridgeProgress) => void;
+  onPreviewCanvas?: (canvas: HTMLCanvasElement, frame: number) => void;
+  baseUrl?: string;
+  token?: string;
+}): Promise<{ blob: Blob; filename: string; mime: string; diagnostics?: Record<string, unknown> }> {
+  const {
     visibleBodies,
-    meshesById,
-    project.assets,
-    clip,
-    project.groups,
-    project.motions,
-  );
-  const hasCachedGlb = await checkBridgeSceneCache(baseUrl, sceneHash, signal);
+    meshes,
+    assets,
+    sceneHash,
+    jobSpec,
+    exportOptions,
+    defaultFilename,
+    signal,
+    onProgress,
+    onPreviewCanvas,
+  } = params;
+  const cfg = getLocalBridgeConfig();
+  const baseUrl = normalizeBridgeUrl(params.baseUrl ?? cfg.url);
+  const token = params.token ?? cfg.token;
+
+  signal.throwIfAborted();
+  const hasCachedGlb = await checkBridgeSceneCache(baseUrl, sceneHash, token, signal);
   signal.throwIfAborted();
 
   let glbBuffer: ArrayBuffer = new ArrayBuffer(0);
@@ -472,27 +752,12 @@ export async function runLocalGpuRender(
       stage: 'preparing',
       message: 'Pakataan 3D-mallia ja materiaaleja GPU-kiihdyttimelle',
     });
-    glbBuffer = await exportBridgeGlb(visibleBodies, meshes, project.assets, {
+    glbBuffer = await exportBridgeGlb(visibleBodies, meshes, assets, {
       signal,
-      animation: clip.tracks.length ? { ...data, clips: [clip] } : undefined,
-      groups: project.groups,
-      motions: clip.tracks.length ? project.motions : undefined,
+      ...exportOptions,
     });
     signal.throwIfAborted();
   }
-
-  const jobSpec = buildLocalBridgeJobSpec(
-    project,
-    meshes,
-    data,
-    clip,
-    settings,
-    plan,
-    format,
-    safeName,
-    testTime,
-    sceneHash,
-  );
 
   const submitJob = async (glb: ArrayBuffer) => {
     // Zero-copy Blob framing avoids doubling RAM on large multi-hundred-part rooms.
@@ -502,7 +767,10 @@ export async function runLocalGpuRender(
     const payload = new Blob([header, jsonBytes, glb], { type: 'application/octet-stream' });
     return fetch(`${baseUrl}/jobs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        ...bridgeAuthHeaders(token),
+      },
       body: payload,
       signal,
     });
@@ -523,11 +791,9 @@ export async function runLocalGpuRender(
         stage: 'preparing',
         message: 'Pakataan 3D-mallia ja materiaaleja GPU-kiihdyttimelle',
       });
-      glbBuffer = await exportBridgeGlb(visibleBodies, meshes, project.assets, {
+      glbBuffer = await exportBridgeGlb(visibleBodies, meshes, assets, {
         signal,
-        animation: clip.tracks.length ? { ...data, clips: [clip] } : undefined,
-        groups: project.groups,
-        motions: clip.tracks.length ? project.motions : undefined,
+        ...exportOptions,
       });
       signal.throwIfAborted();
       startResp = await submitJob(glbBuffer);
@@ -547,10 +813,14 @@ export async function runLocalGpuRender(
     if (!onPreviewCanvas || version <= lastPreviewVersion) return;
     lastPreviewVersion = version;
     try {
-      const resp = await fetch(`${baseUrl}/jobs/${id}/preview?v=${version}`, {
-        cache: 'no-store',
-        signal,
-      });
+      const resp = await fetch(
+        withBridgeToken(`${baseUrl}/jobs/${id}/preview?v=${version}`, token),
+        {
+          cache: 'no-store',
+          headers: bridgeAuthHeaders(token),
+          signal,
+        },
+      );
       if (!resp.ok) return;
       const bitmap = await createImageBitmap(await resp.blob());
       previewCanvas.width = bitmap.width;
@@ -563,10 +833,13 @@ export async function runLocalGpuRender(
 
   let doneDiagnostics: Record<string, unknown> | undefined;
   await new Promise<void>((resolve, reject) => {
-    const events = new EventSource(`${baseUrl}/jobs/${id}/events`);
+    const events = new EventSource(withBridgeToken(`${baseUrl}/jobs/${id}/events`, token));
     const onAbort = () => {
       events.close();
-      void fetch(`${baseUrl}/jobs/${id}/cancel`, { method: 'POST' }).catch(() => {});
+      void fetch(`${baseUrl}/jobs/${id}/cancel`, {
+        method: 'POST',
+        headers: bridgeAuthHeaders(token),
+      }).catch(() => {});
       reject(new DOMException('Renderöinti keskeytettiin.', 'AbortError'));
     };
     if (signal.aborted) {
@@ -608,16 +881,111 @@ export async function runLocalGpuRender(
 
   signal.throwIfAborted();
   onProgress({ stage: 'encoding', message: 'Ladataan valmista tiedostoa selaimelle' });
-  const resultResp = await fetch(`${baseUrl}/jobs/${id}/result`, { signal });
+  const resultResp = await fetch(withBridgeToken(`${baseUrl}/jobs/${id}/result`, token), {
+    headers: bridgeAuthHeaders(token),
+    signal,
+  });
   if (!resultResp.ok) throw new Error('Valmiin tiedoston nouto epäonnistui.');
   const blob = await resultResp.blob();
   const mime = resultResp.headers.get('Content-Type') || 'application/octet-stream';
-  const defaultExt = testTime !== undefined ? 'png' : format === 'mp4' ? 'mp4' : 'zip';
-  const filename =
+  return { blob, filename: defaultFilename, mime, diagnostics: doneDiagnostics };
+}
+
+/** Upload scene + animation job to the local GPU bridge, stream live progress/preview, and return final Blob. */
+export async function runLocalGpuRender(
+  project: Project,
+  meshes: BodyMesh[],
+  data: AnimationData,
+  clip: AnimationClip,
+  settings: AnimationRenderSettings,
+  plan: { frames: number; time: (index: number) => number },
+  format: 'mp4' | 'png',
+  safeName: string,
+  signal: AbortSignal,
+  onProgress: (progress: LocalBridgeProgress) => void,
+  onPreviewCanvas?: (canvas: HTMLCanvasElement, frame: number) => void,
+  testTime?: number,
+  baseUrl?: string,
+): Promise<{ blob: Blob; filename: string; mime: string; diagnostics?: Record<string, unknown> }> {
+  const meshesById = new Map(meshes.map((m) => [m.id, m]));
+  const visibleBodies = project.bodies.filter(
+    (b) => bodyVisible(b, project.groups) && (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
+  );
+  const sceneHash = computeSceneCacheKey(
+    visibleBodies,
+    meshesById,
+    project.assets,
+    clip,
+    project.groups,
+    project.motions,
+  );
+  const jobSpec = buildLocalBridgeJobSpec(
+    project,
+    meshes,
+    data,
+    clip,
+    settings,
+    plan,
+    format,
+    safeName,
+    testTime,
+    sceneHash,
+  );
+  const defaultFilename =
     testTime !== undefined
       ? `${safeName}-${testTime.toFixed(2)}s.png`
       : format === 'mp4'
         ? `${safeName}.mp4`
-        : `${safeName}-png.${defaultExt}`;
-  return { blob, filename, mime, diagnostics: doneDiagnostics };
+        : `${safeName}-png.zip`;
+
+  return executeBridgeJob({
+    visibleBodies,
+    meshes,
+    assets: project.assets,
+    sceneHash,
+    jobSpec,
+    exportOptions: {
+      animation: clip.tracks.length ? { ...data, clips: [clip] } : undefined,
+      groups: project.groups,
+      motions: clip.tracks.length ? project.motions : undefined,
+    },
+    defaultFilename,
+    signal,
+    onProgress,
+    onPreviewCanvas,
+    baseUrl,
+  });
 }
+
+/** Render one still image (PNG) or batch of saved RenderViews (ZIP of PNGs) on the local/LAN RTX GPU bridge. */
+export async function runLocalGpuStillRender(
+  options: LocalGpuStillOptions,
+  signal: AbortSignal,
+  onProgress: (progress: LocalBridgeProgress) => void,
+  onPreviewCanvas?: (canvas: HTMLCanvasElement, frame: number) => void,
+  baseUrl?: string,
+): Promise<{ blob: Blob; filename: string; mime: string; diagnostics?: Record<string, unknown> }> {
+  const meshesById = new Map(options.meshes.map((m) => [m.id, m]));
+  const visibleBodies = options.bodies.filter(
+    (b) => (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
+  );
+  const sceneHash = computeSceneCacheKey(visibleBodies, meshesById, options.assets);
+  const jobSpec = buildLocalBridgeStillJobSpec(options, sceneHash);
+  const defaultFilename =
+    options.views.length > 1 ? `${options.name}-kuvakulmat.zip` : `${options.name}-rtx.png`;
+
+  return executeBridgeJob({
+    visibleBodies,
+    meshes: options.meshes,
+    assets: options.assets,
+    sceneHash,
+    jobSpec,
+    defaultFilename,
+    signal,
+    onProgress,
+    onPreviewCanvas,
+    baseUrl,
+  });
+}
+
+export type { RenderView };

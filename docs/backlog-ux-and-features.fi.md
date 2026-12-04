@@ -35,14 +35,17 @@ Kirjattu käyttäjän käytännön mallinnus- ja animaatiotyön pohjalta.
 
 1. [x] **Architectural Glass -ohitus (`Is Shadow Ray`):** Auringon- ja sisävalo kulkee lasin läpi ilman raskasta kaustista kohinaa, mutta kamera ja heijastukset näkevät aidon taittuvan lasin. Sisätiloissa valtava parannus sekä puhtauteen että nopeuteen.
 2. [x] **Fast GI -kimmokkeet (valinnainen):** Ensimmäiset 2 kimmoketta täysin fysikaalisesti, syvemmät nurkkakimmokkeet nopealla approksimaatiolla (~1,5× nopeampi).
-3. [ ] **Suorakulmaiset LED-listat Cycles `AREA`-valoiksi:** Korvaa monikolmioisten LED-profiilien emissio-näytteistys yhdellä puhtaalla AREA-valolla (vähemmän kohinaa + nopeampi Light Tree).
+3. [x] **Suorakulmaiset ja pyöreät LED-listat Cycles `AREA`/`DISK`-valoiksi:** Korvaa monikolmioisten LED-profiilien emissio-näytteistys puhtailla analyyttisillä AREA-valoilla (meshin emissio rajataan kameran & heijastusten säteille).
 4. [x] **GLB-välimuisti GPU-sillassa (`sceneHash`):** Jos geometria/materiaalit eivät muuttuneet, testruudut ja peräkkäiset ajot ohittavat 50 Mt GLB-pakkauksen ja -siirron (~12 s säästö joka testruudulla).
-5. [ ] **OptiX Tensor-ydin -kohinanpoisto valinnaisena OIDN:n rinnalle:** ~0,04 s/ruutu vs. ~1 s/ruutu.
+5. [x] **OptiX Tensor-ydin -kohinanpoisto valinnaisena OIDN:n (`ACCURATE` / `FAST`) rinnalle:** ~0,04 s/ruutu vs. ~1 s/ruutu.
 
 ### Kuvanlaatu (asiakasvaikutelma)
 
 1. [x] **AgX `Medium High Contrast` -väriprofiili:** Rikkaampi kontrasti ja luonnollisemmat puunsävyt Blender 5.0:ssa.
-2. [x] **Kevyt Compositor Bloom / Glare LED-valaisimille:** Luonnollinen pehmeä hehku valonlähteiden ympärille (valinnainen, oletuksena päällä).
-3. [x] **Kameran Motion Blur (liike-epäterävyys):** Tekee 24 fps -liikkeestä elokuvamaisen sulavan (valinnainen, automaattisesti pois päältä pysähdyksissä ja `cut`-leikkauksissa).
+2. [x] **Kevyt Compositor Bloom / Glare LED-valaisimille + Nivo `look` (`soft`/`dream`/`mist`):** Luonnollinen pehmeä hehku valonlähteiden ympärille (valinnainen, oletuksena päällä).
+3. [x] **Kameran ja liikkuvien osien Motion Blur (liike-epäterävyys):** Tekee 24 fps -liikkeestä elokuvamaisen sulavan (valinnainen, automaattisesti pois päältä pysähdyksissä ja `cut`-leikkauksissa).
 4. [x] **Valinnainen syväterävyys (Depth of Field):** Hienovarainen tarkennus kohteeseen (`camera.target`, f/4).
-5. [ ] **Yleinen jakelupaketti muille käyttäjille:** `tools/render-bridge/` paketoituna myöhemmin yhden klikkauksen `.exe` / `.dmg` -apuohjelmaksi.
+5. [x] **Proseduraalinen Micro-Bevel (`ShaderNodeBevel` 1 mm):** Pehmeät reunavalot CAD-reunoille ilman geometrian muokkausta.
+6. [x] **Fysikaalinen Nishita-taivas + 2-pisteperspektiivi (`shift_y`) + häviöttömät normal-kartat:** Luonnollinen päivänvalo, suorat pystylinjat ja puhtaat heijastukset ilman normal-karttojen JPEG-artefakteja.
+7. [x] **RTX-silta still-kuviin (`RenderStage`, 4K + eräajo tallennetuille kuvakulmille) + token-suojattu LAN/mobiiliyhteys (`npm run render:gpu:lan`).**
+8. [ ] **Yleinen jakelupaketti muille käyttäjille:** `tools/render-bridge/` paketoituna myöhemmin yhden klikkauksen `.exe` / `.dmg` -apuohjelmaksi.

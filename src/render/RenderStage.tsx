@@ -48,6 +48,14 @@ import { LightingPanel } from './LightingPanel';
 import { ImageLookControls } from './ImageLookControls';
 import { SavedRenderViews } from './SavedRenderViews';
 import type { RenderView } from '../model/renderViews';
+import type { GpuDenoiserMode } from './animationRender';
+import {
+  detectLocalGpuBridge,
+  runLocalGpuStillRender,
+  type LocalBridgeHealth,
+  type LocalBridgeProgress,
+} from './localBridge';
+import { GpuBridgeConnection } from './GpuBridgeConnection';
 
 type Props = {
   compact?: boolean;
@@ -164,8 +172,22 @@ export function RenderStage(props: Props) {
   };
   const [width, setWidth] = useState(2400);
   const [jobSamples, setJobSamples] = useState(64);
-  const [exportMode, setExportMode] = useState<'quick' | 'path'>('quick');
+  const [exportMode, setExportMode] = useState<'quick' | 'path' | 'gpu'>('quick');
   const [exporting, setExporting] = useState(false);
+  const [gpuBridge, setGpuBridge] = useState<LocalBridgeHealth>();
+  const [gpuSamples, setGpuSamples] = useState(128);
+  const [gpuDenoiser, setGpuDenoiser] = useState<GpuDenoiserMode>('oidn-accurate');
+  const [gpuMicroBevel, setGpuMicroBevel] = useState(true);
+  const [gpuPhysicalSky, setGpuPhysicalSky] = useState(true);
+  const [gpuVerticalShift, setGpuVerticalShift] = useState(false);
+  const [gpuBloom, setGpuBloom] = useState(true);
+  const [gpuFastGi, setGpuFastGi] = useState(false);
+  const [gpuDof, setGpuDof] = useState(false);
+  const [gpuRunning, setGpuRunning] = useState(false);
+  const [gpuProgress, setGpuProgress] = useState<LocalBridgeProgress>();
+  const [gpuDiagnostics, setGpuDiagnostics] = useState<Record<string, unknown>>();
+  const gpuAbort = useRef<AbortController | undefined>(undefined);
+  const mounted = useRef(true);
   const [error, setError] = useState('');
   const [graphicsError, setGraphicsError] = useState('');
   const [generation, retryGraphics] = useState(0);
@@ -290,6 +312,20 @@ export function RenderStage(props: Props) {
       api.current = undefined;
     };
   }, [generation]);
+  const checkGpuBridge = async () => {
+    const info = await detectLocalGpuBridge();
+    if (mounted.current) setGpuBridge(info);
+    return info;
+  };
+  useEffect(() => {
+    mounted.current = true;
+    const raf = window.requestAnimationFrame(() => void checkGpuBridge());
+    return () => {
+      mounted.current = false;
+      window.cancelAnimationFrame(raf);
+      gpuAbort.current?.abort();
+    };
+  }, []);
   useEffect(() => {
     api.current?.sync();
     api.current?.color(props.colorPreview);
@@ -519,6 +555,91 @@ export function RenderStage(props: Props) {
       setError((e as Error).message);
     } finally {
       setExporting(false);
+    }
+  };
+  const startGpuStillRender = async (batchViews?: RenderView[]) => {
+    if (!api.current || gpuRunning || exporting || !bodies.length) return;
+    const live = await checkGpuBridge();
+    if (!live?.ok) {
+      setError(
+        'GPU-kiihdytin ei ole käynnissä. Käynnistä se päätteessä komennolla: npm run render:gpu (tai LAN-mobiilikäyttöön: npm run render:gpu:lan)',
+      );
+      return;
+    }
+    const views =
+      batchViews && batchViews.length
+        ? batchViews.map((v) => ({
+            name: v.name,
+            position: v.position,
+            target: v.target,
+            focalLength: v.focalLength,
+          }))
+        : [
+            {
+              name: props.name,
+              ...api.current.cameraView(),
+            },
+          ];
+    const rect = host.current?.getBoundingClientRect();
+    const aspect = rect && rect.width > 0 && rect.height > 0 ? rect.width / rect.height : 16 / 9;
+    const height = Math.max(64, Math.min(4096, Math.round(width / aspect / 2) * 2));
+    const abort = new AbortController();
+    gpuAbort.current = abort;
+    setGpuRunning(true);
+    setGpuProgress({ stage: 'preparing', message: 'Valmistellaan GPU-renderöintiä' });
+    setGpuDiagnostics(undefined);
+    setError('');
+    try {
+      const result = await runLocalGpuStillRender(
+        {
+          bodies,
+          meshes,
+          assets: props.assets,
+          settings: effectiveSettings,
+          views,
+          width,
+          height,
+          samples: gpuSamples,
+          bounces: 8,
+          denoise: true,
+          denoiser: gpuDenoiser,
+          bloom: gpuBloom,
+          fastGi: gpuFastGi,
+          dof: gpuDof,
+          bevelMm: gpuMicroBevel ? 1.0 : 0,
+          physicalSky: gpuPhysicalSky,
+          verticalShift: gpuVerticalShift,
+          name: safeFilename(props.name),
+        },
+        abort.signal,
+        (p) => {
+          if (mounted.current) setGpuProgress(p);
+        },
+      );
+      abort.signal.throwIfAborted();
+      downloadFile(result.blob, result.filename, result.mime);
+      if (mounted.current) {
+        setGpuDiagnostics(result.diagnostics);
+        setGpuProgress({
+          stage: 'done',
+          message:
+            views.length > 1
+              ? `${views.length} kuvakulmaa renderöity GPU:lla ja ladattu.`
+              : 'Tarkka GPU-kuva renderöity ja ladattu.',
+        });
+      }
+    } catch (e) {
+      if (mounted.current) {
+        const msg =
+          abort.signal.aborted || (e as Error).name === 'AbortError'
+            ? 'GPU-renderöinti keskeytettiin.'
+            : (e as Error).message;
+        setError(msg);
+        setGpuProgress(undefined);
+      }
+    } finally {
+      gpuAbort.current = undefined;
+      if (mounted.current) setGpuRunning(false);
     }
   };
   return (
@@ -1295,12 +1416,13 @@ export function RenderStage(props: Props) {
               <select
                 aria-label="Kuvan leveys"
                 value={width}
-                disabled={exporting}
+                disabled={exporting || gpuRunning}
                 onChange={(e) => setWidth(Number(e.target.value))}
               >
                 <option value={800}>800 px</option>
                 <option value={1600}>1 600 px</option>
                 <option value={2400}>2 400 px</option>
+                <option value={3840}>3 840 px · 4K</option>
               </select>
             </label>
             <label>
@@ -1308,13 +1430,189 @@ export function RenderStage(props: Props) {
               <select
                 aria-label="Kuvan laskenta"
                 value={exportMode}
-                onChange={(e) => setExportMode(e.target.value as 'quick' | 'path')}
+                disabled={gpuRunning}
+                onChange={(e) => {
+                  const next = e.target.value as 'quick' | 'path' | 'gpu';
+                  setExportMode(next);
+                  if (next === 'gpu') void checkGpuBridge();
+                }}
               >
                 <option value="quick">Nopea esikatselu</option>
-                <option value="path">Tarkka · path tracing</option>
+                <option value="path">Tarkka · selain (WebGL)</option>
+                <option value="gpu">
+                  {gpuBridge?.ok
+                    ? `Paikallinen GPU · ${gpuBridge.backend} (4K · suositus)`
+                    : 'Paikallinen GPU-kiihdytin (Cycles RTX)'}
+                </option>
               </select>
             </label>
-            {exportMode === 'path' ? (
+            {exportMode === 'gpu' ? (
+              <section className="trace-controls" aria-label="GPU-kuvarenderöinti">
+                <label>
+                  Näytteitä / pikseli (GPU)
+                  <select
+                    aria-label="GPU-kuvan näytemäärä"
+                    value={gpuSamples}
+                    disabled={gpuRunning}
+                    onChange={(e) => setGpuSamples(Number(e.target.value))}
+                  >
+                    <option value={32}>32 · Esikatselu (sekunteja)</option>
+                    <option value={64}>64 · Nopea asiakaskuva</option>
+                    <option value={128}>128 · Tarkka asiakaskuva</option>
+                    <option value={256}>256 · Huippulaatu</option>
+                    <option value={512}>512 · Vaativa sisätila</option>
+                  </select>
+                </label>
+                <label>
+                  Kohinanpoistaja (GPU)
+                  <select
+                    aria-label="GPU-still-kohinanpoistaja"
+                    value={gpuDenoiser}
+                    disabled={gpuRunning}
+                    onChange={(e) => setGpuDenoiser(e.target.value as GpuDenoiserMode)}
+                  >
+                    <option value="oidn-accurate">OIDN · tarkka (suositus)</option>
+                    <option value="oidn-fast">OIDN · nopea</option>
+                    {(!gpuBridge || gpuBridge.backend === 'OPTIX') && (
+                      <option value="optix">OptiX · RTX Tensor (nopein)</option>
+                    )}
+                  </select>
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={gpuMicroBevel}
+                    disabled={gpuRunning}
+                    onChange={(e) => setGpuMicroBevel(e.target.checked)}
+                  />
+                  Pehmeät reunavalot (Micro-Bevel)
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={gpuPhysicalSky}
+                    disabled={gpuRunning}
+                    onChange={(e) => setGpuPhysicalSky(e.target.checked)}
+                  />
+                  Fysikaalinen taivas (Nishita)
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={gpuVerticalShift}
+                    disabled={gpuRunning}
+                    onChange={(e) => setGpuVerticalShift(e.target.checked)}
+                  />
+                  Suorista pystylinjat (2-pisteperspektiivi)
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={gpuBloom}
+                    disabled={gpuRunning}
+                    onChange={(e) => setGpuBloom(e.target.checked)}
+                  />
+                  Valohehku (Bloom)
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={gpuFastGi}
+                    disabled={gpuRunning}
+                    onChange={(e) => setGpuFastGi(e.target.checked)}
+                  />
+                  Nopea GI (Fast GI)
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={gpuDof}
+                    disabled={gpuRunning}
+                    onChange={(e) => setGpuDof(e.target.checked)}
+                  />
+                  Syväterävyys (Depth of Field)
+                </label>
+                {!gpuBridge?.ok && (
+                  <button
+                    type="button"
+                    className="button outlined full"
+                    disabled={gpuRunning}
+                    onClick={() => void checkGpuBridge()}
+                  >
+                    Tarkista GPU-yhteys
+                  </button>
+                )}
+                <button
+                  className="button dark full"
+                  disabled={
+                    busy ||
+                    exporting ||
+                    gpuRunning ||
+                    !bodies.length ||
+                    !!textureDraft ||
+                    !gpuBridge?.ok
+                  }
+                  onClick={() => void startGpuStillRender()}
+                >
+                  {gpuRunning ? 'Renderöidään GPU:lla…' : 'Laske tarkka kuva (GPU)'}
+                </button>
+                {(props.views?.length ?? 0) >= 2 && (
+                  <button
+                    className="button outlined full"
+                    disabled={
+                      busy ||
+                      exporting ||
+                      gpuRunning ||
+                      !bodies.length ||
+                      !!textureDraft ||
+                      !gpuBridge?.ok
+                    }
+                    onClick={() => void startGpuStillRender(props.views)}
+                  >
+                    Renderöi kaikki kuvakulmat ({props.views!.length} kpl · ZIP)
+                  </button>
+                )}
+                {gpuRunning && (
+                  <button
+                    type="button"
+                    className="button subtle full"
+                    onClick={() => gpuAbort.current?.abort()}
+                  >
+                    Keskeytä GPU-renderöinti
+                  </button>
+                )}
+                {gpuProgress?.message && (
+                  <p role="status" className="muted">
+                    {gpuProgress.message}
+                  </p>
+                )}
+                {gpuDiagnostics && !gpuRunning && (
+                  <button
+                    type="button"
+                    className="button subtle full"
+                    onClick={() =>
+                      downloadFile(
+                        JSON.stringify(gpuDiagnostics, null, 2),
+                        'nivo-gpu-still-diagnostics.json',
+                        'application/json',
+                      )
+                    }
+                  >
+                    Lataa suorituskykyraportti
+                  </button>
+                )}
+                <p className="muted">
+                  {gpuBridge?.ok
+                    ? `GPU valmis: ${gpuBridge.device} (${gpuBridge.backend}, Blender ${gpuBridge.blenderVersion}). Analyyttiset LED-valot, Micro-Bevel, arkkitehtilasi ja mallin välimuisti aktiivisina.`
+                    : 'GPU-siltaa ei havaittu. Käynnistä pöytäkoneella: npm run render:gpu (tai LAN-mobiilikäyttöön: npm run render:gpu:lan).'}
+                </p>
+                <GpuBridgeConnection
+                  bridge={gpuBridge}
+                  disabled={gpuRunning}
+                  onRecheck={checkGpuBridge}
+                />
+              </section>
+            ) : exportMode === 'path' ? (
               <>
                 <label>
                   Näytteitä / pikseli

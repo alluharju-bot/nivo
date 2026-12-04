@@ -30,6 +30,7 @@ export const animationResolutions = [
   { name: '4K UHD', width: 3840, height: 2160 },
 ] as const;
 export type AnimationRenderEngine = 'gpu' | 'trace' | 'pbr';
+export type GpuDenoiserMode = 'oidn-accurate' | 'oidn-fast' | 'optix';
 export type AnimationRenderSettings = {
   engine?: AnimationRenderEngine;
   width: number;
@@ -45,11 +46,15 @@ export type AnimationRenderSettings = {
   renderScale?: number;
   filterGlossy?: number;
   supersample?: 1 | 1.5 | 2;
-  /** Local GPU v2 quality & speed options */
+  /** Local GPU v2/v3 quality & speed options */
   bloom?: boolean;
   fastGi?: boolean;
   motionBlur?: boolean;
   dof?: boolean;
+  denoiser?: GpuDenoiserMode;
+  bevelMm?: number;
+  physicalSky?: boolean;
+  verticalShift?: boolean;
 };
 
 /** Compute even internal trace dimensions when tracing lighting at reduced scale. */

@@ -9,7 +9,9 @@ import {
   classifyAnimationFrames,
   poseAnimationFrame,
   type AnimationRenderEngine,
+  type GpuDenoiserMode,
 } from '../render/animationRender';
+import { GpuBridgeConnection } from '../render/GpuBridgeConnection';
 import {
   chooseAnimationDestination,
   chooseResumePngDirectory,
@@ -115,6 +117,10 @@ export function AnimationExportPanel({
   const [gpuFastGi, setGpuFastGi] = useState(false);
   const [gpuMotionBlur, setGpuMotionBlur] = useState(false);
   const [gpuDof, setGpuDof] = useState(false);
+  const [gpuDenoiser, setGpuDenoiser] = useState<GpuDenoiserMode>('oidn-accurate');
+  const [gpuMicroBevel, setGpuMicroBevel] = useState(true);
+  const [gpuPhysicalSky, setGpuPhysicalSky] = useState(true);
+  const [gpuVerticalShift, setGpuVerticalShift] = useState(false);
   const [start, setStart] = useState(0),
     [end, setEnd] = useState(s.clip?.duration ?? 1);
   const [format, setFormat] = useState<AnimationOutputFormat>('mp4');
@@ -256,6 +262,10 @@ export function AnimationExportPanel({
         fastGi: gpuFastGi,
         motionBlur: gpuMotionBlur,
         dof: gpuDof,
+        denoiser: gpuDenoiser,
+        bevelMm: gpuMicroBevel ? 1.0 : 0,
+        physicalSky: gpuPhysicalSky,
+        verticalShift: gpuVerticalShift,
       };
       const plan = animationRenderPlan(settings, s.clip.duration);
       const totalFrames = test ? 1 : plan.frames;
@@ -798,10 +808,59 @@ export function AnimationExportPanel({
                   checked={denoise}
                   onChange={(e) => setDenoise(e.target.checked)}
                 />{' '}
-                {engine === 'gpu' ? 'AI-kohinanpoisto (OIDN)' : 'Kohinanpoisto'}
+                {engine === 'gpu' ? 'AI-kohinanpoisto' : 'Kohinanpoisto'}
               </label>
               {engine === 'gpu' && (
                 <>
+                  {denoise && (
+                    <label title="OIDN tarkka säilyttää puunsyyt ja yksityiskohdat parhaiten; OptiX käyttää RTX Tensor -ytimiä ja on nopein.">
+                      Kohinanpoistaja (GPU)
+                      <select
+                        aria-label="GPU-kohinanpoistaja"
+                        value={gpuDenoiser}
+                        onChange={(e) => setGpuDenoiser(e.target.value as GpuDenoiserMode)}
+                      >
+                        <option value="oidn-accurate">OIDN · tarkka (suositus)</option>
+                        <option value="oidn-fast">OIDN · nopea</option>
+                        {(!bridge || bridge.backend === 'OPTIX') && (
+                          <option value="optix">OptiX · RTX Tensor (nopein)</option>
+                        )}
+                      </select>
+                    </label>
+                  )}
+                  <label
+                    className="camera-checkbox"
+                    title="Lisää CAD-reunoihin hienovaraisen 1 mm reunavalopyöristyksen (Cycles Bevel) ilman geometrian muokkausta."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={gpuMicroBevel}
+                      onChange={(e) => setGpuMicroBevel(e.target.checked)}
+                    />{' '}
+                    Pehmeät reunavalot (Micro-Bevel)
+                  </label>
+                  <label
+                    className="camera-checkbox"
+                    title="Käyttää fysikaalista Nishita-taivasta studion HDRI:n sijaan, kun Aurinko on käytössä."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={gpuPhysicalSky}
+                      onChange={(e) => setGpuPhysicalSky(e.target.checked)}
+                    />{' '}
+                    Fysikaalinen taivas (Nishita)
+                  </label>
+                  <label
+                    className="camera-checkbox"
+                    title="Pitää rakennuksen ja kalusteiden pystylinjat suorina (2-pisteperspektiivi), vaikka kamera olisi kallistettu."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={gpuVerticalShift}
+                      onChange={(e) => setGpuVerticalShift(e.target.checked)}
+                    />{' '}
+                    Suorista pystylinjat (2-pisteperspektiivi)
+                  </label>
                   <label
                     className="camera-checkbox"
                     title="Lisää hienovaraisen pehmeän valohehkun LED-listoille ja kirkkaille valonlähteille."
@@ -826,7 +885,7 @@ export function AnimationExportPanel({
                   </label>
                   <label
                     className="camera-checkbox"
-                    title="Lisää elokuvamaisen kameran liike-epäterävyyden liikkuviin ruutuihin (erityisen sulava 24 fps -videoissa)."
+                    title="Lisää elokuvamaisen kameran ja liikkuvien osien liike-epäterävyyden (erityisen sulava 24 fps -videoissa)."
                   >
                     <input
                       type="checkbox"
@@ -889,11 +948,18 @@ export function AnimationExportPanel({
           </div>
         </fieldset>
         {!running && engine === 'gpu' && (
-          <p className="muted">
-            {bridge?.ok
-              ? `Paikallinen GPU-kiihdytin valmis: ${bridge.device} (${bridge.backend}, Blender ${bridge.blenderVersion}). Arkkitehtilasi, AgX-kontrasti, AI-kohinanpoisto ja mallin välimuisti aktiivisina.`
-              : 'Paikallista GPU-kiihdytintä ei havaittu osoitteessa 127.0.0.1:47291. Käynnistä se päätteessä komennolla: npm run render:gpu (toimii NVIDIA OptiX/CUDA, AMD HIP, Intel oneAPI ja Apple Metal -korteilla).'}
-          </p>
+          <>
+            <p className="muted">
+              {bridge?.ok
+                ? `Paikallinen GPU-kiihdytin valmis: ${bridge.device} (${bridge.backend}, Blender ${bridge.blenderVersion}). Analyyttiset LED-valot, arkkitehtilasi, Micro-Bevel, AgX-kontrasti ja mallin välimuisti aktiivisina.`
+                : 'Paikallista GPU-kiihdytintä ei havaittu. Käynnistä se päätteessä komennolla: npm run render:gpu (tai LAN-mobiilikäyttöön: npm run render:gpu:lan).'}
+            </p>
+            <GpuBridgeConnection
+              bridge={bridge}
+              disabled={running}
+              onRecheck={() => checkBridge(false)}
+            />
+          </>
         )}
         {!running && previewSummary && (
           <p className="muted">

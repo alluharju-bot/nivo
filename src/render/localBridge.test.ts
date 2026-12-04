@@ -1,11 +1,157 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseProject } from '../model/project';
+import { parseProject, type Body } from '../model/project';
+import { defaultAppearance } from '../model/materials';
 import { animationRenderPlan } from './animationRender';
-import { buildLocalBridgeJobSpec, computeSceneCacheKey, packBridgePayload } from './localBridge';
+import {
+  buildBridgeLighting,
+  buildLocalBridgeJobSpec,
+  buildLocalBridgeStillJobSpec,
+  computeSceneCacheKey,
+  normalizeBridgeUrl,
+  packBridgePayload,
+} from './localBridge';
+import { renderDefaults } from './scene';
+import type { BodyMesh } from '../cad/protocol';
+
+function boxMesh(id: string, w: number, d: number, h: number): BodyMesh {
+  const vertices = [
+    0,
+    0,
+    0,
+    w,
+    0,
+    0,
+    w,
+    d,
+    0,
+    0,
+    d,
+    0, // bottom 0..3
+    0,
+    0,
+    h,
+    w,
+    0,
+    h,
+    w,
+    d,
+    h,
+    0,
+    d,
+    h, // top 4..7
+  ];
+  const normals = [0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1];
+  const triangles = [
+    0,
+    2,
+    1,
+    0,
+    3,
+    2, // bottom
+    4,
+    5,
+    6,
+    4,
+    6,
+    7, // top
+    0,
+    1,
+    5,
+    0,
+    5,
+    4, // front
+    2,
+    3,
+    7,
+    2,
+    7,
+    6, // back
+    1,
+    2,
+    6,
+    1,
+    6,
+    5, // right
+    3,
+    0,
+    4,
+    3,
+    4,
+    7, // left
+  ];
+  return {
+    id,
+    vertices,
+    normals,
+    triangles,
+    edges: [],
+    volume: w * d * h,
+    verticesCAD: [],
+    midpointsCAD: [],
+    edgesCAD: [],
+    boundaries: [],
+    faces: [
+      {
+        index: 0,
+        ref: 'z:min',
+        start: 0,
+        count: 6,
+        normal: [0, 0, -1],
+        center: [w / 2, d / 2, 0],
+        planar: true,
+      },
+      {
+        index: 1,
+        ref: 'z:max',
+        start: 6,
+        count: 6,
+        normal: [0, 0, 1],
+        center: [w / 2, d / 2, h],
+        planar: true,
+      },
+      {
+        index: 2,
+        ref: 'y:min',
+        start: 12,
+        count: 6,
+        normal: [0, -1, 0],
+        center: [w / 2, 0, h / 2],
+        planar: true,
+      },
+      {
+        index: 3,
+        ref: 'y:max',
+        start: 18,
+        count: 6,
+        normal: [0, 1, 0],
+        center: [w / 2, d, h / 2],
+        planar: true,
+      },
+      {
+        index: 4,
+        ref: 'x:max',
+        start: 24,
+        count: 6,
+        normal: [1, 0, 0],
+        center: [w, d / 2, h / 2],
+        planar: true,
+      },
+      {
+        index: 5,
+        ref: 'x:min',
+        start: 30,
+        count: 6,
+        normal: [-1, 0, 0],
+        center: [0, d / 2, h / 2],
+        planar: true,
+      },
+    ],
+  };
+}
 
 describe('local GPU render bridge payload', () => {
-  it('builds a deterministic Cycles job spec with reused hold frames and Nivo lighting', () => {
+  it('builds a deterministic Cycles v3 job spec with reused hold frames and Nivo lighting', () => {
     const project = parseProject(readFileSync('public/examples/kamerakierros.nivo', 'utf8'));
     const data = project.animation!,
       clip = data.clips[0];
@@ -18,10 +164,14 @@ describe('local GPU render bridge payload', () => {
       samples: 128,
       bounces: 8,
       denoise: true,
+      denoiser: 'optix' as const,
       bloom: true,
       fastGi: true,
       motionBlur: true,
       dof: true,
+      bevelMm: 1.0,
+      physicalSky: true,
+      verticalShift: true,
     };
     const plan = animationRenderPlan(settings, clip.duration);
     const spec = buildLocalBridgeJobSpec(
@@ -36,7 +186,7 @@ describe('local GPU render bridge payload', () => {
       undefined,
       's_1234567890abcdef',
     );
-    expect(spec.version).toBe(2);
+    expect(spec.version).toBe(3);
     expect(spec.sceneHash).toBe('s_1234567890abcdef');
     expect(spec.archGlass).toBe(true);
     expect(spec.agxContrast).toBe(true);
@@ -44,17 +194,149 @@ describe('local GPU render bridge payload', () => {
     expect(spec.fastGi).toBe(true);
     expect(spec.motionBlur).toBe(true);
     expect(spec.dof).toBe(true);
+    expect(spec.denoiser).toBe('optix');
+    expect(spec.bevelMm).toBe(1.0);
+    expect(spec.physicalSky).toBe(true);
+    expect(spec.verticalShift).toBe(true);
     expect(spec.frames).toHaveLength(plan.frames);
     expect(spec.frames[0].reuseOf).toBeNull();
     expect(spec.frames[1].reuseOf).toBe(0);
     // Moving frames carry prevCamera/nextCamera for Cycles motion blur; holds do not.
     const movingFrame = spec.frames.find((f) => f.prevCamera && f.nextCamera);
     expect(movingFrame).toBeDefined();
+    expect(movingFrame?.moving).toBe(true);
     expect(spec.frames[0].prevCamera).toBeUndefined();
     expect(spec.lighting.studioPanels).toHaveLength(2);
     expect(spec.lighting.sun).toBeDefined();
+    expect(spec.lighting.shadows).toBe(true);
     expect(spec.samples).toBe(128);
     expect(spec.bounces).toBe(8);
+  });
+
+  it('promotes rectangular surface LED strips to analytic Cycles AREA lights and extracts painted-face spots', () => {
+    const ledBody: Body = {
+      id: 'led-strip-1',
+      name: 'LED-lista',
+      kind: 'cad',
+      purpose: 'model',
+      locked: false,
+      hidden: false,
+      origin: [0, 0, 2000],
+      color: '#fff4d6',
+      material: 'matte',
+      appearance: {
+        ...defaultAppearance('matte'),
+        emission: {
+          enabled: true,
+          type: 'surface',
+          color: '#fff4d6',
+          intensity: 12,
+          direction: '-z',
+          angle: 60,
+        },
+      },
+      feature: { type: 'rectangle-extrusion', width: 1200, depth: 20, height: 10 },
+    };
+    const spotFaceBody: Body = {
+      id: 'ceiling-panel',
+      name: 'Kattopaneeli',
+      kind: 'cad',
+      purpose: 'model',
+      locked: false,
+      hidden: false,
+      origin: [0, 0, 2400],
+      color: '#ffffff',
+      material: 'matte',
+      faceMaterials: {
+        '0': {
+          color: '#ffeedd',
+          appearance: {
+            ...defaultAppearance('matte'),
+            emission: {
+              enabled: true,
+              type: 'spot',
+              color: '#ffeedd',
+              intensity: 8,
+              direction: '-z',
+              angle: 50,
+            },
+          },
+        },
+      },
+      feature: { type: 'rectangle-extrusion', width: 600, depth: 600, height: 20 },
+    };
+    const meshesById = new Map<string, BodyMesh>([
+      [ledBody.id, boxMesh(ledBody.id, 1200, 20, 10)],
+      [spotFaceBody.id, boxMesh(spotFaceBody.id, 600, 600, 20)],
+    ]);
+    const lighting = buildBridgeLighting([ledBody, spotFaceBody], meshesById, renderDefaults);
+    expect(lighting.areaLights).toHaveLength(2);
+    expect(lighting.areaLights[0].shape).toBe('RECTANGLE');
+    expect(lighting.areaLights[0].bodyId).toBe('led-strip-1');
+    expect(lighting.analyticEmitterBodyIds).toContain('led-strip-1');
+    expect(lighting.spotLights).toHaveLength(1);
+    expect(lighting.spotLights[0].bodyId).toBe('ceiling-panel');
+    expect(lighting.spotLights[0].angleDeg).toBe(50);
+  });
+
+  it('builds single-still and multi-view batch Cycles v3 job specs for RenderStage', () => {
+    const body: Body = {
+      id: 'cube-1',
+      name: 'Kuutio',
+      kind: 'cad',
+      purpose: 'model',
+      locked: false,
+      hidden: false,
+      origin: [0, 0, 0],
+      color: '#d8c8a7',
+      material: 'wood',
+      feature: { type: 'rectangle-extrusion', width: 500, depth: 500, height: 500 },
+    };
+    const mesh = boxMesh(body.id, 500, 500, 500);
+    const spec = buildLocalBridgeStillJobSpec(
+      {
+        bodies: [body],
+        meshes: [mesh],
+        settings: renderDefaults,
+        views: [
+          {
+            name: 'Keittiö etu',
+            position: [1200, -1500, 900],
+            target: [250, 250, 250],
+            focalLength: 35,
+          },
+          {
+            name: 'Yksityiskohta',
+            position: [600, -700, 450],
+            target: [250, 250, 250],
+            focalLength: 50,
+          },
+        ],
+        width: 3840,
+        height: 2160,
+        samples: 128,
+        denoiser: 'oidn-accurate',
+        bevelMm: 1.0,
+        physicalSky: true,
+        verticalShift: true,
+        name: 'keittio',
+      },
+      's_abcdef1234567890',
+    );
+    expect(spec.version).toBe(3);
+    expect(spec.width).toBe(3840);
+    expect(spec.height).toBe(2160);
+    expect(spec.bevelMm).toBe(1.0);
+    expect(spec.verticalShift).toBe(true);
+    expect(spec.frames).toHaveLength(2);
+    expect(spec.frames[0].filename).toMatch(/^01-keitti.*\.png$/);
+    expect(spec.frames[1].filename).toMatch(/^02-yksityiskohta\.png$/);
+  });
+
+  it('normalizes local and LAN bridge URLs cleanly', () => {
+    expect(normalizeBridgeUrl('')).toBe('http://127.0.0.1:47291');
+    expect(normalizeBridgeUrl('192.168.1.50:47291/')).toBe('http://192.168.1.50:47291');
+    expect(normalizeBridgeUrl('https://pc.tailnet.ts.net/')).toBe('https://pc.tailnet.ts.net');
   });
 
   it('computes stable scene cache keys that change when geometry or materials change', () => {

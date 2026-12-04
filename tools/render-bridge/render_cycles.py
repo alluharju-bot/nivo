@@ -99,7 +99,7 @@ def hex_to_linear_rgb(color_hex):
     return (srgb_to_lin(r), srgb_to_lin(g), srgb_to_lin(b))
 
 
-def setup_world(scene, lighting, hdri_path):
+def setup_world(scene, lighting, hdri_path, physical_sky=False):
     world = bpy.data.worlds.new('NivoWorld')
     scene.world = world
     if hasattr(world, 'use_nodes'):
@@ -120,7 +120,42 @@ def setup_world(scene, lighting, hdri_path):
     env_strength = float(lighting.get('environmentIntensity', 0.7))
     bg_env.inputs['Strength'].default_value = env_strength
 
-    if hdri_path and os.path.isfile(hdri_path):
+    sun = lighting.get('sun') or {}
+    use_sky = bool(physical_sky) and bool(sun.get('enabled')) and float(sun.get('power', 0)) > 0
+    sky_applied = False
+    if use_sky:
+        try:
+            sky = nt.nodes.new('ShaderNodeTexSky')
+            for sky_type in ('MULTIPLE_SCATTERING', 'SINGLE_SCATTERING', 'NISHITA'):
+                try:
+                    sky.sky_type = sky_type
+                    break
+                except Exception:
+                    continue
+            if hasattr(sky, 'sun_disc'):
+                # Dedicated NivoSun lamp controls direct sun power/softness/color cleanly.
+                sky.sun_disc = False
+            d = Vector(sun.get('direction', (0.5, 0.5, 0.7)))
+            if d.length > 1e-6:
+                d.normalize()
+                elev = math.asin(max(-1.0, min(1.0, d.z)))
+                az = math.atan2(d.x, d.y)
+                if hasattr(sky, 'sun_elevation'):
+                    sky.sun_elevation = max(math.radians(1.0), elev)
+                if hasattr(sky, 'sun_rotation'):
+                    sky.sun_rotation = az
+            if hasattr(sky, 'air_density'):
+                sky.air_density = 1.0
+            if hasattr(sky, 'ozone_density'):
+                sky.ozone_density = 1.0
+            # Physical sky radiance is significantly brighter than the studio HDRI; normalize to Nivo's exposure scale.
+            bg_env.inputs['Strength'].default_value = max(0.0, env_strength * 0.16)
+            nt.links.new(sky.outputs['Color'], bg_env.inputs['Color'])
+            sky_applied = True
+        except Exception:
+            sky_applied = False
+
+    if not sky_applied and hdri_path and os.path.isfile(hdri_path):
         tex_coord = nt.nodes.new('ShaderNodeTexCoord')
         mapping = nt.nodes.new('ShaderNodeMapping')
         rot_deg = float(lighting.get('lightRotation', 0.0))
@@ -131,24 +166,46 @@ def setup_world(scene, lighting, hdri_path):
         nt.links.new(tex_coord.outputs['Generated'], mapping.inputs['Vector'])
         nt.links.new(mapping.outputs['Vector'], env_tex.inputs['Vector'])
         nt.links.new(env_tex.outputs['Color'], bg_env.inputs['Color'])
-    else:
+    elif not sky_applied:
         bg_env.inputs['Color'].default_value = (*bg_rgb, 1.0)
 
     nt.links.new(lp.outputs['Is Camera Ray'], mix.inputs['Fac'])
     nt.links.new(bg_env.outputs['Background'], mix.inputs[1])
     nt.links.new(bg_cam.outputs['Background'], mix.inputs[2])
     nt.links.new(mix.outputs['Shader'], out.inputs['Surface'])
+    return sky_applied
 
 
-def orient_light(obj, position, target):
+def orient_light(obj, position, target, up_vec=None):
     pos = Vector(position)
     tgt = Vector(target)
     obj.location = pos
-    direction = (tgt - pos)
+    direction = tgt - pos
     if direction.length < 1e-6:
         direction = Vector((0.0, 0.0, -1.0))
     else:
         direction.normalize()
+    if up_vec is not None:
+        up = Vector(up_vec)
+        if up.length > 1e-6:
+            up.normalize()
+            # Build exact right-handed basis where -Z points along direction and +Y aligns with up.
+            back = -direction
+            right = up.cross(back)
+            if right.length > 1e-6:
+                right.normalize()
+                ortho_up = back.cross(right).normalized()
+                basis = Matrix((
+                    (right.x, ortho_up.x, back.x),
+                    (right.y, ortho_up.y, back.y),
+                    (right.z, ortho_up.z, back.z),
+                ))
+                quat = basis.to_quaternion()
+                if obj.rotation_mode == 'QUATERNION':
+                    obj.rotation_quaternion = quat
+                else:
+                    obj.rotation_euler = quat.to_euler()
+                return
     quat = direction.to_track_quat('-Z', 'Y')
     if obj.rotation_mode == 'QUATERNION':
         obj.rotation_quaternion = quat
@@ -156,7 +213,7 @@ def orient_light(obj, position, target):
         obj.rotation_euler = quat.to_euler()
 
 
-def camera_quat(position, target):
+def camera_pose(position, target, lens, sensor_width, res_x, res_y, vertical_shift=False):
     pos = Vector(position)
     tgt = Vector(target)
     direction = tgt - pos
@@ -164,7 +221,17 @@ def camera_quat(position, target):
         direction = Vector((0.0, 0.0, -1.0))
     else:
         direction.normalize()
-    return direction.to_track_quat('-Z', 'Y')
+    if vertical_shift:
+        horiz = Vector((direction.x, direction.y, 0.0))
+        if horiz.length > 0.15:
+            pitch = math.atan2(direction.z, horiz.length)
+            horiz.normalize()
+            quat = horiz.to_track_quat('-Z', 'Y')
+            # Blender shift_y is normalized by the larger image dimension (sensor_width for AUTO fit).
+            shift_y = (lens / max(1.0, sensor_width)) * math.tan(pitch)
+            shift_y = max(-0.45, min(0.45, shift_y))
+            return quat, shift_y
+    return direction.to_track_quat('-Z', 'Y'), 0.0
 
 
 def upgrade_architectural_glass():
@@ -218,11 +285,133 @@ def upgrade_architectural_glass():
     return upgraded
 
 
-def setup_compositor_bloom(scene, enabled):
-    if not enabled:
+def apply_micro_bevel(bevel_mm):
+    """Apply Cycles raytraced micro-bevel normals to opaque CAD materials so
+    razor-sharp 90-degree edges catch realistic specular highlights without
+    altering geometry."""
+    radius = max(0.0, min(0.005, float(bevel_mm) * 0.001))
+    if radius <= 1e-6:
+        return 0
+    patched = 0
+    for mat in bpy.data.materials:
+        if mat.name == 'NivoStudioFloorMat':
+            continue
+        if not getattr(mat, 'use_nodes', False) or not mat.node_tree:
+            continue
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+        if not bsdf:
+            continue
+        # Skip transparent glass and pure light emitters
+        trans_inp = bsdf.inputs.get('Transmission Weight') or bsdf.inputs.get('Transmission')
+        if trans_inp and not trans_inp.is_linked and float(trans_inp.default_value) > 0.3:
+            continue
+        em_inp = bsdf.inputs.get('Emission Strength')
+        if em_inp and not em_inp.is_linked and float(em_inp.default_value) > 0.5:
+            continue
+        normal_inp = bsdf.inputs.get('Normal')
+        if not normal_inp:
+            continue
+        if any(n.type == 'BEVEL' for n in nt.nodes):
+            continue
+        bevel = nt.nodes.new('ShaderNodeBevel')
+        bevel.samples = 4
+        bevel.inputs['Radius'].default_value = radius
+        if normal_inp.is_linked:
+            src_socket = normal_inp.links[0].from_socket
+            nt.links.remove(normal_inp.links[0])
+            nt.links.new(src_socket, bevel.inputs['Normal'])
+        nt.links.new(bevel.outputs['Normal'], normal_inp)
+        patched += 1
+    return patched
+
+
+def isolate_analytic_led_meshes(analytic_body_ids):
+    """For LED bodies represented by analytic Cycles AREA/DISK lights, restrict
+    their mesh emission to camera & glossy rays so diffuse/shadow rays sample
+    ONLY the clean analytic lights (zero double-lighting and dramatically less
+    interior noise)."""
+    id_set = set(analytic_body_ids or [])
+    if not id_set:
+        return 0
+    patched = 0
+    for obj in bpy.data.objects:
+        if obj.type != 'MESH' or not obj.data:
+            continue
+        nid = obj.get('nivoId')
+        if nid not in id_set:
+            continue
+        for slot_idx, mat in enumerate(obj.data.materials):
+            if not mat or not getattr(mat, 'use_nodes', False) or not mat.node_tree:
+                continue
+            nt_check = mat.node_tree
+            bsdf_check = next((n for n in nt_check.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+            if not bsdf_check:
+                continue
+            em_check = bsdf_check.inputs.get('Emission Strength')
+            if not em_check or (not em_check.is_linked and float(em_check.default_value) <= 0.0):
+                continue
+            # Clone material if shared so non-analytic bodies keep full mesh emission.
+            if mat.users > 1:
+                mat = mat.copy()
+                obj.data.materials[slot_idx] = mat
+            nt = mat.node_tree
+            bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+            em_inp = bsdf.inputs.get('Emission Strength') if bsdf else None
+            if not bsdf or not em_inp:
+                continue
+            if any(n.name == 'NivoLedRayGate' for n in nt.nodes):
+                continue
+            lp = nt.nodes.new('ShaderNodeLightPath')
+            gate = nt.nodes.new('ShaderNodeMath')
+            gate.name = 'NivoLedRayGate'
+            gate.operation = 'MAXIMUM'
+            nt.links.new(lp.outputs['Is Camera Ray'], gate.inputs[0])
+            nt.links.new(lp.outputs['Is Glossy Ray'], gate.inputs[1])
+
+            mult = nt.nodes.new('ShaderNodeMath')
+            mult.operation = 'MULTIPLY'
+            if em_inp.is_linked:
+                src = em_inp.links[0].from_socket
+                nt.links.remove(em_inp.links[0])
+                nt.links.new(src, mult.inputs[0])
+            else:
+                mult.inputs[0].default_value = float(em_inp.default_value)
+            nt.links.new(gate.outputs['Value'], mult.inputs[1])
+            nt.links.new(mult.outputs['Value'], em_inp)
+            patched += 1
+    return patched
+
+
+def setup_compositor_bloom(scene, enabled, look='standard', look_strength=0.5):
+    stylized = look in ('soft', 'dream', 'mist') and float(look_strength or 0.0) > 0.0
+    if not enabled and not stylized:
         if hasattr(scene, 'compositing_node_group'):
             scene.compositing_node_group = None
         return False
+
+    amt = max(0.0, min(1.0, float(look_strength if look_strength is not None else 0.5)))
+    # Combine subtle LED bloom with optional Nivo stylized look (soft/dream/mist).
+    threshold = 1.8
+    strength = 0.22 if enabled else 0.0
+    size = 0.6
+    haze = 0.0
+    if stylized:
+        if look == 'soft':
+            threshold = 0.9
+            strength = max(strength, 0.25 + 0.35 * amt)
+            size = 0.7
+        elif look == 'dream':
+            threshold = 0.65
+            strength = max(strength, 0.35 + 0.55 * amt)
+            size = 0.85
+            haze = 0.08 * amt
+        elif look == 'mist':
+            threshold = 1.0
+            strength = max(strength, 0.15 + 0.25 * amt)
+            size = 0.75
+            haze = 0.26 * amt
+
     # Blender 5.0+ uses scene.compositing_node_group + socket-based CompositorNodeGlare
     if hasattr(scene, 'compositing_node_group'):
         nt = bpy.data.node_groups.new('NivoBloomCompositor', 'CompositorNodeTree')
@@ -234,9 +423,9 @@ def setup_compositor_bloom(scene, enabled):
         for name, val in [
             ('Type', 'Fog Glow'),
             ('Quality', 'High'),
-            ('Threshold', 1.8),
-            ('Strength', 0.22),
-            ('Size', 0.6),
+            ('Threshold', threshold),
+            ('Strength', strength),
+            ('Size', size),
             ('Smoothness', 0.2),
         ]:
             if name in gl.inputs:
@@ -245,7 +434,18 @@ def setup_compositor_bloom(scene, enabled):
                 except Exception:
                     pass
         nt.links.new(rl.outputs['Image'], gl.inputs['Image'])
-        nt.links.new(gl.outputs['Image'], go.inputs['Image'])
+        last_socket = gl.outputs['Image']
+        if haze > 1e-4:
+            try:
+                mix_haze = nt.nodes.new('ShaderNodeMix')
+                mix_haze.data_type = 'RGBA'
+                mix_haze.inputs['Factor'].default_value = haze
+                mix_haze.inputs['B'].default_value = (0.72, 0.77, 0.80, 1.0)
+                nt.links.new(last_socket, mix_haze.inputs['A'])
+                last_socket = mix_haze.outputs['Result']
+            except Exception:
+                pass
+        nt.links.new(last_socket, go.inputs['Image'])
         return True
     # Blender 4.x fallback
     if hasattr(scene, 'use_nodes'):
@@ -260,9 +460,9 @@ def setup_compositor_bloom(scene, enabled):
         if hasattr(gl, 'quality'):
             gl.quality = 'HIGH'
         if hasattr(gl, 'mix'):
-            gl.mix = -0.78
+            gl.mix = max(-0.95, min(0.5, -1.0 + strength))
         if hasattr(gl, 'threshold'):
-            gl.threshold = 1.8
+            gl.threshold = threshold
         if hasattr(gl, 'size'):
             gl.size = 7
         nt.links.new(rl.outputs['Image'], gl.inputs['Image'])
@@ -305,7 +505,7 @@ def setup_lights_and_floor(scene, lighting):
         d = Vector(sun['direction'])
         orient_light(lo, d * 10.0, (0.0, 0.0, 0.0))
 
-    # 3. Part spotlights (Nivo surface LEDs are already imported as emissive meshes in GLB)
+    # 3. Part spotlights
     for idx, spot in enumerate(lighting.get('spotLights', [])):
         if float(spot.get('intensity', 0)) <= 0:
             continue
@@ -325,8 +525,52 @@ def setup_lights_and_floor(scene, lighting):
             'object': lo,
             'basePos': pos.copy(),
             'baseDir': direction.copy(),
+            'baseUp': None,
             'bodyId': spot.get('bodyId'),
         }
+
+    # 3b. Analytic surface LED strips & circular LED fixtures (Cycles AREA RECTANGLE / DISK)
+    area_light_count = 0
+    for idx, area_spec in enumerate(lighting.get('areaLights', [])):
+        intensity = float(area_spec.get('intensity', 0))
+        if intensity <= 0:
+            continue
+        shape = str(area_spec.get('shape', 'RECTANGLE')).upper()
+        ld = bpy.data.lights.new(name=f'NivoLedArea_{idx}', type='AREA')
+        ld.color = hex_to_linear_rgb(area_spec.get('color', '#ffffff'))
+        w = max(0.002, float(area_spec.get('width', 0.1)))
+        h = max(0.002, float(area_spec.get('height', w)))
+        if shape == 'DISK':
+            ld.shape = 'DISK'
+            ld.size = w
+            surface_area = math.pi * (w * 0.5) ** 2
+        else:
+            ld.shape = 'RECTANGLE'
+            ld.size = w
+            ld.size_y = h
+            surface_area = w * h
+        ld.energy = intensity * math.pi * surface_area
+        if hasattr(ld, 'spread'):
+            ld.spread = math.pi
+        if hasattr(ld, 'use_multiple_importance_sampling'):
+            ld.use_multiple_importance_sampling = True
+        lo = bpy.data.objects.new(name=ld.name, object_data=ld)
+        # Emissive mesh stays visible to camera & glossy reflections; AREA handles clean diffuse/MIS lighting.
+        lo.visible_camera = False
+        lo.visible_glossy = False
+        scene.collection.objects.link(lo)
+        pos = Vector(area_spec['position'])
+        direction = Vector(area_spec['direction'])
+        up = Vector(area_spec['up']) if area_spec.get('up') else None
+        orient_light(lo, pos, pos + direction, up)
+        created_lights[area_spec['id']] = {
+            'object': lo,
+            'basePos': pos.copy(),
+            'baseDir': direction.copy(),
+            'baseUp': up.copy() if up is not None else None,
+            'bodyId': area_spec.get('bodyId'),
+        }
+        area_light_count += 1
 
     # 4. Optional matte studio floor
     floor_info = lighting.get('floor')
@@ -345,7 +589,7 @@ def setup_lights_and_floor(scene, lighting):
             bsdf.inputs['Roughness'].default_value = 0.95
         floor_obj.data.materials.append(mat)
 
-    return created_lights
+    return created_lights, area_light_count
 
 
 def configure_cycles(scene, job, backend):
@@ -357,7 +601,7 @@ def configure_cycles(scene, job, backend):
     scene.cycles.use_adaptive_sampling = True
     default_thresh = 0.025 if samples <= 32 else 0.018
     scene.cycles.adaptive_threshold = float(job.get('adaptiveThreshold', default_thresh))
-    scene.cycles.use_animated_seed = False
+    scene.cycles.use_animated_seed = bool(job.get('animatedSeed', False))
 
     bounces = max(1, min(16, int(job.get('bounces', 8))))
     scene.cycles.max_bounces = bounces
@@ -385,23 +629,36 @@ def configure_cycles(scene, job, backend):
     scene.cycles.sample_clamp_indirect = 10.0
 
     denoise = bool(job.get('denoise', True))
+    denoiser_mode = str(job.get('denoiser', 'oidn-accurate')).lower()
+    active_denoiser = 'NONE'
     scene.cycles.use_denoising = denoise
     if denoise:
-        try:
-            scene.cycles.denoiser = 'OPENIMAGEDENOISE'
-        except Exception:
-            pass
+        want_optix = denoiser_mode == 'optix' and backend == 'OPTIX'
+        if want_optix:
+            try:
+                scene.cycles.denoiser = 'OPTIX'
+                active_denoiser = 'OPTIX'
+            except Exception:
+                want_optix = False
+        if not want_optix:
+            try:
+                scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+                active_denoiser = 'OIDN'
+            except Exception:
+                pass
+            if hasattr(scene.cycles, 'denoising_prefilter'):
+                prefilter = 'FAST' if denoiser_mode == 'oidn-fast' else 'ACCURATE'
+                try:
+                    scene.cycles.denoising_prefilter = prefilter
+                    active_denoiser = f'OIDN-{prefilter}'
+                except Exception:
+                    pass
+            if hasattr(scene.cycles, 'denoising_use_gpu'):
+                scene.cycles.denoising_use_gpu = backend != 'CPU'
         try:
             scene.cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
         except Exception:
             pass
-        if hasattr(scene.cycles, 'denoising_prefilter'):
-            try:
-                scene.cycles.denoising_prefilter = 'FAST'
-            except Exception:
-                pass
-        if hasattr(scene.cycles, 'denoising_use_gpu'):
-            scene.cycles.denoising_use_gpu = backend != 'CPU'
 
     # Color management matching Nivo's filmic / AgX tone mapping + linear exposure
     exposure = max(1e-4, float(job.get('exposure', 1.0)))
@@ -439,6 +696,7 @@ def configure_cycles(scene, job, backend):
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGB'
     scene.render.image_settings.color_depth = '8'
+    return active_denoiser
 
 
 def write_preview_jpeg(src_png, dst_jpg, max_width=960):
@@ -536,9 +794,16 @@ def encode_mp4_via_blender(job_dir, frame_paths, width, height, fps, out_mp4):
 
 
 def pack_png_zip(frame_paths, job, out_zip):
+    frames = job.get('frames', [])
     with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_STORED) as zf:
         for idx, src in enumerate(frame_paths):
-            zf.write(src, arcname=f'frame-{idx:06d}.png')
+            custom_name = (
+                frames[idx].get('filename')
+                if idx < len(frames) and isinstance(frames[idx], dict)
+                else None
+            )
+            arcname = str(custom_name) if custom_name else f'frame-{idx:06d}.png'
+            zf.write(src, arcname=arcname)
         manifest = {
             'format': 'nivo-animation-frames-v1',
             'renderer': 'blender-cycles-gpu',
@@ -578,7 +843,7 @@ def run_job(job_dir):
     })
 
     backend, device, _ = detect_gpu_backend(job.get('preferredBackend'))
-    configure_cycles(scene, job, backend)
+    active_denoiser = configure_cycles(scene, job, backend)
 
     # Import GLB (geometry, PBR materials, textures, emissives, and object animations)
     scene.frame_start = 0
@@ -588,12 +853,32 @@ def run_job(job_dir):
     if bool(job.get('archGlass', True)):
         arch_glass_count = upgrade_architectural_glass()
 
-    bloom_active = setup_compositor_bloom(scene, bool(job.get('bloom', True)))
+    bevel_mm = float(job.get('bevelMm', 0.0) or 0.0)
+    bevel_count = apply_micro_bevel(bevel_mm) if bevel_mm > 0.0 else 0
 
-    # Build exact Nivo lighting & studio environment
     lighting = job.get('lighting', {})
-    setup_world(scene, lighting, job.get('hdriPath'))
-    spot_lights = setup_lights_and_floor(scene, lighting)
+    led_isolated_count = isolate_analytic_led_meshes(lighting.get('analyticEmitterBodyIds'))
+
+    if lighting.get('shadows', True) is False:
+        for obj in bpy.data.objects:
+            if obj.type == 'MESH' and obj.name != 'NivoStudioFloor':
+                obj.visible_shadow = False
+
+    bloom_active = setup_compositor_bloom(
+        scene,
+        bool(job.get('bloom', True)),
+        look=str(job.get('look', 'standard')),
+        look_strength=job.get('lookStrength', 0.5),
+    )
+
+    # Build exact Nivo lighting & studio environment (or physical Nishita sky)
+    sky_active = setup_world(
+        scene,
+        lighting,
+        job.get('hdriPath'),
+        physical_sky=bool(job.get('physicalSky', False)),
+    )
+    dynamic_lights, area_light_count = setup_lights_and_floor(scene, lighting)
 
     # Create Nivo camera (36 mm film gate matching Three.js setCameraLens)
     cam_data = bpy.data.cameras.new('NivoCamera')
@@ -610,6 +895,10 @@ def run_job(job_dir):
     use_motion_blur = bool(job.get('motionBlur', False))
     use_dof = bool(job.get('dof', False))
     dof_fstop = max(1.0, min(32.0, float(job.get('dofFstop', 4.0))))
+    vertical_shift = bool(job.get('verticalShift', False))
+    base_samples = max(1, int(job.get('samples', 64)))
+    res_x = int(job['width'])
+    res_y = int(job['height'])
 
     frames = job['frames']
     total_frames = len(frames)
@@ -651,8 +940,14 @@ def run_job(job_dir):
         # Update camera pose (Nivo mm -> Blender m, Z-up)
         pos = Vector(fr['camera']['position']) * 0.001
         tgt = Vector(fr['camera']['target']) * 0.001
-        quat = camera_quat(pos, tgt)
-        cam_data.lens = float(fr['camera']['focalLength'])
+        lens = float(fr['camera']['focalLength'])
+        cam_data.lens = lens
+        quat, shift_y = camera_pose(pos, tgt, lens, cam_data.sensor_width, res_x, res_y, vertical_shift)
+        cam_data.shift_y = shift_y
+
+        # Optional per-frame sample count (e.g. lower samples during motion, higher on holds)
+        frame_samples = int(fr.get('samples') or base_samples)
+        scene.cycles.samples = max(1, frame_samples)
 
         if use_dof:
             cam_data.dof.use_dof = True
@@ -666,11 +961,27 @@ def run_job(job_dir):
         cam_obj.animation_data_clear()
         if prev_cam and next_cam:
             p_prev = Vector(prev_cam['position']) * 0.001
-            q_prev = camera_quat(p_prev, Vector(prev_cam['target']) * 0.001)
+            q_prev, _ = camera_pose(
+                p_prev,
+                Vector(prev_cam['target']) * 0.001,
+                float(prev_cam.get('focalLength', lens)),
+                cam_data.sensor_width,
+                res_x,
+                res_y,
+                vertical_shift,
+            )
             if q_prev.dot(quat) < 0.0:
                 q_prev.negate()
             p_next = Vector(next_cam['position']) * 0.001
-            q_next = camera_quat(p_next, Vector(next_cam['target']) * 0.001)
+            q_next, _ = camera_pose(
+                p_next,
+                Vector(next_cam['target']) * 0.001,
+                float(next_cam.get('focalLength', lens)),
+                cam_data.sensor_width,
+                res_x,
+                res_y,
+                vertical_shift,
+            )
             if q_next.dot(quat) < 0.0:
                 q_next.negate()
 
@@ -690,15 +1001,16 @@ def run_job(job_dir):
             cam_obj.keyframe_insert(data_path='rotation_quaternion', frame=exact_frame + 0.5)
             scene.render.use_motion_blur = True
         else:
-            scene.render.use_motion_blur = False
+            # Keep motion blur active when animated objects move even with a stationary camera.
+            scene.render.use_motion_blur = bool(use_motion_blur and fr.get('moving'))
             cam_obj.location = pos
             cam_obj.rotation_quaternion = quat
 
         scene.frame_set(whole, subframe=sub)
 
-        # Update any animated part-attached spotlights
+        # Update any animated part-attached spotlights and analytic LED area lights
         light_mats = fr.get('lightMatrices') or {}
-        for lid, linfo in spot_lights.items():
+        for lid, linfo in dynamic_lights.items():
             bid = linfo.get('bodyId')
             if bid and bid in light_mats:
                 # 4x4 column-major matrix from Three.js (translation in mm -> m)
@@ -710,8 +1022,10 @@ def run_job(job_dir):
                     (m[3], m[7], m[11], m[15]),
                 ))
                 wpos = mat @ linfo['basePos']
-                wdir = (mat.to_3x3() @ linfo['baseDir']).normalized()
-                orient_light(linfo['object'], wpos, wpos + wdir)
+                rot3 = mat.to_3x3()
+                wdir = (rot3 @ linfo['baseDir']).normalized()
+                wup = (rot3 @ linfo['baseUp']).normalized() if linfo.get('baseUp') is not None else None
+                orient_light(linfo['object'], wpos, wpos + wdir, wup)
 
         out_png = str(frames_dir / f'frame-{idx:06d}.png')
         scene.render.filepath = out_png
@@ -814,7 +1128,14 @@ def run_job(job_dir):
             'height': int(job['height']),
             'samples': int(job.get('samples', 128)),
             'bounces': int(job.get('bounces', 8)),
+            'denoiser': active_denoiser,
             'archGlassMaterials': arch_glass_count,
+            'microBevelMaterials': bevel_count,
+            'bevelMm': bevel_mm,
+            'analyticAreaLights': area_light_count,
+            'isolatedLedMaterials': led_isolated_count,
+            'physicalSky': sky_active,
+            'verticalShift': vertical_shift,
             'bloom': bloom_active,
             'fastGi': bool(job.get('fastGi', False)),
             'motionBlur': use_motion_blur,

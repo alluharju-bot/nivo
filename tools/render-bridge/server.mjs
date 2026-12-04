@@ -27,8 +27,42 @@ const defaultHdriPath = path.join(
 );
 
 const PORT = Number(process.env.NIVO_BRIDGE_PORT || 47291);
-const HOST = '127.0.0.1';
+const cliArgs = process.argv.slice(2);
+const lanMode = cliArgs.includes('--lan') || process.env.NIVO_BRIDGE_LAN === '1';
+const hostFlagIdx = cliArgs.indexOf('--host');
+const HOST =
+  (hostFlagIdx >= 0 && cliArgs[hostFlagIdx + 1]) ||
+  process.env.NIVO_BRIDGE_HOST ||
+  (lanMode ? '0.0.0.0' : '127.0.0.1');
+const tokenFlagIdx = cliArgs.indexOf('--token');
+const isLoopback = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
+const AUTH_TOKEN =
+  (tokenFlagIdx >= 0 && cliArgs[tokenFlagIdx + 1]) ||
+  process.env.NIVO_BRIDGE_TOKEN ||
+  (isLoopback ? '' : crypto.randomBytes(6).toString('hex'));
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024; // 512 MiB
+
+function getLanAddresses() {
+  const result = [];
+  const nets = os.networkInterfaces();
+  for (const entries of Object.values(nets)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      if (info.family === 'IPv4' && !info.internal) result.push(info.address);
+    }
+  }
+  return result;
+}
+
+function isAuthorized(req, url) {
+  if (!AUTH_TOKEN) return true;
+  const auth = String(req.headers.authorization || '');
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const queryToken = url.searchParams.get('token') || '';
+  const supplied = bearer || queryToken;
+  if (!supplied || supplied.length !== AUTH_TOKEN.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(AUTH_TOKEN));
+}
 
 /** Locate Blender automatically on Windows, macOS, or Linux (or NIVO_BLENDER_PATH). */
 function findBlenderExecutable() {
@@ -110,7 +144,7 @@ function probeBlender(blenderExe) {
         const info = JSON.parse(line.slice('NIVO_PROBE:'.length));
         resolve({
           ok: true,
-          version: 2,
+          version: 3,
           capabilities: [
             'glb-cache',
             'arch-glass',
@@ -119,7 +153,15 @@ function probeBlender(blenderExe) {
             'fast-gi',
             'motion-blur',
             'dof',
+            'led-area-lights',
+            'micro-bevel',
+            'nishita-sky',
+            'optix-denoise',
+            'vertical-shift',
+            'still-render',
           ],
+          authRequired: Boolean(AUTH_TOKEN),
+          lanMode: !isLoopback,
           blenderPath: blenderExe,
           blenderVersion: info.blenderVersion,
           backend: info.backend,
@@ -185,7 +227,7 @@ function setCorsHeaders(req, res) {
   const origin = req.headers.origin || '*';
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
   res.setHeader('Vary', 'Origin');
 }
@@ -359,6 +401,14 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
 
+  if (!isAuthorized(req, url)) {
+    sendJson(req, res, 401, {
+      error: 'Virheellinen tai puuttuva parituskoodi (token).',
+      authRequired: true,
+    });
+    return;
+  }
+
   if (req.method === 'GET' && url.pathname === '/health') {
     sendJson(req, res, 200, { ...healthInfo, busy: activeJobId !== null });
     return;
@@ -529,6 +579,15 @@ async function main() {
   }
   server.listen(PORT, HOST, () => {
     console.log(`[Nivo GPU-kiihdytin] Kuuntelee osoitteessa http://${HOST}:${PORT}`);
+    if (!isLoopback) {
+      const ips = getLanAddresses();
+      for (const ip of ips) {
+        console.log(`[Nivo GPU-kiihdytin] LAN/Mobiili-osoite: http://${ip}:${PORT}`);
+      }
+      if (AUTH_TOKEN) {
+        console.log(`[Nivo GPU-kiihdytin] Parituskoodi (token): ${AUTH_TOKEN}`);
+      }
+    }
   });
 }
 
