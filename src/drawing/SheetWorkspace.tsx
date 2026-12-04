@@ -20,6 +20,12 @@ import {
   type SheetProjection,
 } from './sheets';
 import { exportDrawingPDF } from './export';
+import {
+  getCachedProjection,
+  getCachedSection,
+  setCachedProjection,
+  setCachedSection,
+} from './projectionCache';
 import { downloadFile, safeFilename } from '../storage/projects';
 
 const defaultViews: SheetView[] = [
@@ -89,22 +95,30 @@ export function SheetWorkspace({
       setResult(undefined);
       return;
     }
+    const bodyKey = JSON.stringify(scope.project.bodies.map((b) => [b.id, b.feature, b.origin]));
     const build = async () => {
       const projections = new Map<string, SheetProjection>();
       for (const view of draft.views) {
         if (!active) return;
-        if (view.kind === 'standard')
-          projections.set(sheetViewKey(view), {
-            kind: 'standard',
-            projection: await cad.project(scope.project.bodies, view.view),
-          });
-        else {
+        if (view.kind === 'standard') {
+          const pKey = `${view.view}|${bodyKey}`;
+          let projection = getCachedProjection(pKey);
+          if (!projection) {
+            projection = await cad.project(scope.project.bodies, view.view);
+            setCachedProjection(pKey, projection);
+          }
+          projections.set(sheetViewKey(view), { kind: 'standard', projection });
+        } else {
           const section = project.sections?.find((s) => s.id === view.sectionId);
-          if (section)
-            projections.set(sheetViewKey(view), {
-              kind: 'section',
-              result: await cad.section(scope.project.bodies, section, true),
-            });
+          if (section) {
+            const sKey = `${section.id}|${JSON.stringify([section.frame, section.flipped])}|${bodyKey}`;
+            let result = getCachedSection(sKey);
+            if (!result) {
+              result = await cad.section(scope.project.bodies, section, true);
+              setCachedSection(sKey, result);
+            }
+            projections.set(sheetViewKey(view), { kind: 'section', result });
+          }
         }
       }
       if (active) setResult({ key, projections });

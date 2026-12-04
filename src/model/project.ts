@@ -325,6 +325,7 @@ export const bodySchema = z.object({
   hidden: z.boolean().default(false),
   groupId: id.optional(),
   partTypeId: id.optional(),
+  parametricRole: z.string().min(1).max(64).optional(),
   quantityBasis: quantityBasisSchema.optional(),
   vertexRefs: z.record(z.string().max(512), pointSchema).optional(),
   linearEdges: z.array(z.tuple([pointSchema, pointSchema])).optional(),
@@ -466,6 +467,17 @@ export const isPointDimension = (d: Dimension): d is PointDimension =>
   'kind' in d && d.kind === 'points';
 export const isOverallDimension = (d: Dimension): d is OverallDimension =>
   'kind' in d && d.kind === 'overall';
+export const parametricValueSchema = z.union([
+  z.number().finite(),
+  z.string().max(120),
+  z.boolean(),
+  pointSchema,
+]);
+export const parametricSpecSchema = z.object({
+  kind: z.enum(['cabinet', 'door', 'window', 'interior']),
+  params: z.record(z.string().min(1).max(64), parametricValueSchema),
+});
+export type ParametricSpec = z.infer<typeof parametricSpecSchema>;
 export const groupSchema = z.object({
   listColor: z
     .string()
@@ -477,6 +489,7 @@ export const groupSchema = z.object({
   locked: z.boolean().optional(),
   parentId: id.optional(),
   kind: z.enum(['folder', 'assembly']).optional(),
+  parametric: parametricSpecSchema.optional(),
 });
 export type BodyGroup = z.infer<typeof groupSchema>;
 export const projectSchema = z

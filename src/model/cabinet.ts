@@ -139,6 +139,7 @@ export function cabinetBodies(panels: CabinetPanel[], groupId: string, preview =
     ...makeBody(...p.size, p.origin, p.name),
     id: preview ? `cabinet-${p.key}` : uid(),
     groupId,
+    parametricRole: p.role,
     purpose: 'component' as const,
     color: p.role === 'back' ? '#d9d1c2' : '#e4dfd3',
     appearance: defaultAppearance('paint'),
@@ -158,6 +159,10 @@ export function insertCabinet(project: Project, options: CabinetOptions, replace
     hidden: false,
     locked: false,
     parentId: source?.groupId,
+    parametric: {
+      kind: 'cabinet',
+      params: { ...options },
+    },
   };
   const panels = cabinetPlan(options),
     bodies = cabinetBodies(panels, group.id);

@@ -556,6 +556,20 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       (node.boundary.material as THREE.Material).dispose();
     }
   };
+  const jsonKeyCache = new WeakMap<object, string>();
+  const cachedKey = (value: unknown): string => {
+    if (value === null || value === undefined) return '';
+    if (typeof value !== 'object') return String(value);
+    let key = jsonKeyCache.get(value);
+    if (key === undefined) {
+      key = JSON.stringify(value);
+      jsonKeyCache.set(value, key);
+    }
+    return key;
+  };
+  let lastDisplayBodies: Props['bodies'] | undefined;
+  let lastModelDisplay: Props['modelDisplay'] | undefined;
+  let lastShadowContext = '';
   const sync = () => {
     navigationGlass.invalidate();
     const props = current();
@@ -563,18 +577,21 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
     openingPreview.sync(props.opening?.cutters);
     renderer.domElement.dataset.openingTargets = JSON.stringify(props.opening?.targets ?? []);
     renderer.domElement.dataset.openingCutters = String(props.opening?.cutters.length ?? 0);
-    renderer.shadowMap.needsUpdate = true;
     renderer.domElement.dataset.meshCount = String(props.meshes.length);
-    renderer.domElement.dataset.displayModes = JSON.stringify(
-      Object.fromEntries(
-        props.bodies.map((body) => [body.id, bodyDisplayMode(props.modelDisplay, body.id)]),
-      ),
-    );
-    renderer.domElement.dataset.ghostOpacities = JSON.stringify(
-      Object.fromEntries(
-        props.bodies.map((body) => [body.id, bodyGhostOpacity(props.modelDisplay, body.id)]),
-      ),
-    );
+    if (lastDisplayBodies !== props.bodies || lastModelDisplay !== props.modelDisplay) {
+      lastDisplayBodies = props.bodies;
+      lastModelDisplay = props.modelDisplay;
+      renderer.domElement.dataset.displayModes = JSON.stringify(
+        Object.fromEntries(
+          props.bodies.map((body) => [body.id, bodyDisplayMode(props.modelDisplay, body.id)]),
+        ),
+      );
+      renderer.domElement.dataset.ghostOpacities = JSON.stringify(
+        Object.fromEntries(
+          props.bodies.map((body) => [body.id, bodyGhostOpacity(props.modelDisplay, body.id)]),
+        ),
+      );
+    }
     navigation.sync(workingBodies(), props.selectedIds, props.editingBodyId);
     renderer.domElement.dataset.selectionKind = props.selectedFace
       ? 'face'
@@ -632,27 +649,14 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       const surfaceRenderOrder = surfacePriority ? 1 + surfacePriority / (surfacePriority + 1) : 0;
       const old = bodyNodes.get(body.id);
       const uv = layerUVKey(body);
-      const style = JSON.stringify([
-        body.color,
-        previewIds.has(body.id),
-        body.material,
-        body.appearance,
-        body.faceMaterials,
-        body.locked,
-        held,
-        body.purpose,
-        display,
-        selected,
-        selected && ['paint', 'extrude', 'offset'].includes(props.tool),
-        moveHovered,
-        context,
-        reference,
-        target,
-        cutter,
-        selected ? props.selectedGroupId : undefined,
-        selected ? props.selectedFace : undefined,
-        props.editingTexture?.id === body.id ? body.id : undefined,
-      ]);
+      const style =
+        `${body.color}|${previewIds.has(body.id) ? 1 : 0}|${body.material ?? ''}|` +
+        `${cachedKey(body.appearance)}|${cachedKey(body.faceMaterials)}|` +
+        `${body.locked ? 1 : 0}|${held ? 1 : 0}|${body.purpose}|${display}|` +
+        `${selected ? 1 : 0}|${selected && ['paint', 'extrude', 'offset'].includes(props.tool) ? 1 : 0}|` +
+        `${moveHovered ? 1 : 0}|${context ? 1 : 0}|${reference ? 1 : 0}|` +
+        `${target ? 1 : 0}|${cutter ? 1 : 0}|${selected ? (props.selectedGroupId ?? '') : ''}|` +
+        `${selected ? (props.selectedFace ?? '') : ''}|${props.editingTexture?.id === body.id ? body.id : ''}`;
       if (
         old &&
         old.data === data &&
@@ -673,7 +677,9 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
         continue;
       }
       const keepGeometry = old?.data === data && old.uv === uv;
-      const shape = keepGeometry ? old.shape : JSON.stringify([body.feature, body.textureFrame]);
+      const shape = keepGeometry
+        ? old.shape
+        : `${cachedKey(body.feature)}|${cachedKey(body.textureFrame)}`;
       const geometry = keepGeometry ? old.mesh.geometry : new THREE.BufferGeometry();
       const edges = keepGeometry ? old.outline.geometry : new THREE.BufferGeometry();
       if (old) removeNode(old, keepGeometry);
@@ -901,6 +907,11 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
     const geometryChanged =
       nextNodes.size !== bodyNodes.size ||
       [...nextNodes].some(([id, node]) => node.data !== bodyNodes.get(id)?.data);
+    const shadowContext = `${props.editingBodyId ?? ''}|${props.scopeIds?.join(',') ?? ''}|${cachedKey(props.modelDisplay)}`;
+    if (geometryChanged || shadowContext !== lastShadowContext) {
+      lastShadowContext = shadowContext;
+      renderer.shadowMap.needsUpdate = true;
+    }
     if (geometryChanged) locateHighlight.clear();
     bodyNodes = nextNodes;
     if (geometryChanged || !bodies.userData.spatialIndex)
@@ -925,6 +936,7 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
           }),
       ),
     );
+    renderer.domElement.dataset.mergedBatches = String(bodyBatches.stats().mergedBatches);
     motionPreview.sync();
     animationPreview.sync();
     // Picker preview is explicit and may show an occluded part. Reuse model edge

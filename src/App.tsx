@@ -143,6 +143,12 @@ import {
 } from './model/materials';
 import { CabinetBuilder } from './ui/CabinetBuilder';
 import { insertCabinet } from './model/cabinet';
+import { OpeningBuilder } from './ui/OpeningBuilder';
+import { insertDoor, insertWindow, openingCutterBody } from './model/openings';
+import { InteriorLibraryDialog } from './ui/InteriorLibraryDialog';
+import { insertInteriorElement } from './model/interiorElements';
+import { DynamicComponentPanel } from './ui/DynamicComponentPanel';
+import { findParametricGroup, updateParametricGroup } from './model/dynamicComponents';
 import { useRenderJob } from './render/useRenderJob';
 import { RenderJobCard } from './ui/RenderJobCard';
 import { dimensionBodyIds, pointDimensionGeometry } from './model/dimensions';
@@ -899,6 +905,8 @@ export default function App() {
     return ['left', 'right', 'top', 'bottom'].includes(saved ?? '') ? (saved as ToolDock) : 'left';
   });
   const [cabinetOpen, setCabinetOpen] = useState(false);
+  const [openingOpen, setOpeningOpen] = useState(false);
+  const [interiorOpen, setInteriorOpen] = useState(false);
   const renderJob = useRenderJob();
   const [captureFormat, setCaptureFormat] = useState<CaptureFormat>('screen');
   const [modelFov, setModelFov] = useState(defaultModelFov);
@@ -4742,6 +4750,8 @@ export default function App() {
         surfaceSource ||
         fractureSource ||
         cabinetOpen ||
+        openingOpen ||
+        interiorOpen ||
         actionMenu ||
         revisionsOpen ||
         libraryOpen ||
@@ -6881,6 +6891,28 @@ export default function App() {
       },
     },
     {
+      id: 'openings',
+      label: 'Ovi- ja ikkunakarmipaketti',
+      group: 'Muodot',
+      keywords: 'ovi ikkuna karmi aukko peitelista door window',
+      reason: editingBodyId ? 'Lopeta ensin osan muokkaus.' : undefined,
+      run: () => {
+        startCommandTool('select');
+        setOpeningOpen(true);
+      },
+    },
+    {
+      id: 'interior-library',
+      label: 'Sisustuselementit (sohva, pöytä, valaisimet…)',
+      group: 'Muodot',
+      keywords: 'sisustus huonekalu sohva pöytä tuoli sänky valaisin kasvi matto taulu hana allas',
+      reason: editingBodyId ? 'Lopeta ensin osan muokkaus.' : undefined,
+      run: () => {
+        startCommandTool('select');
+        setInteriorOpen(true);
+      },
+    },
+    {
       id: 'fit',
       label: 'Sovita malli näkymään',
       group: 'Kamera',
@@ -7778,6 +7810,16 @@ export default function App() {
                 resetGesture();
                 setTool('select');
                 setCabinetOpen(true);
+              }}
+              onOpenings={() => {
+                resetGesture();
+                setTool('select');
+                setOpeningOpen(true);
+              }}
+              onInterior={() => {
+                resetGesture();
+                setTool('select');
+                setInteriorOpen(true);
               }}
               onGeometryEditing={() => openGeometryEditing()}
               onSurfaceLevels={openSurfaceLevels}
@@ -10696,7 +10738,34 @@ export default function App() {
                         )}
                       </h2>
                     </div>
-                    {body || selectedGroup ? (
+                    {(() => {
+                    const parametricGroup = findParametricGroup(
+                      project,
+                      selectedIds,
+                      selectedGroupId,
+                    );
+                    if (!parametricGroup) return null;
+                    return (
+                      <DynamicComponentPanel
+                        group={parametricGroup}
+                        busy={busy}
+                        onUpdate={async (groupId, patch) => {
+                          const updated = updateParametricGroup(project, groupId, patch);
+                          const ok = await editor.transact(
+                            updated.project,
+                            `${parametricGroup.name}: dynaamiset mitat päivitetty.`,
+                          );
+                          if (ok) {
+                            setSelectedGroupId(groupId);
+                            setSelectedIds(updated.bodies.map((b) => b.id));
+                            setSelected(updated.bodies[0]?.id);
+                          }
+                          return ok;
+                        }}
+                      />
+                    );
+                  })()}
+                  {body || selectedGroup ? (
                       <button
                         className="selection-menu-trigger"
                         aria-label="Valinnan toiminnot"
@@ -11784,6 +11853,115 @@ export default function App() {
             setAwaitingStart(true);
             setTool('select');
             setPanelOpen(true);
+          }}
+        />
+      )}
+      {openingOpen && (
+        <OpeningBuilder
+          project={project}
+          source={selectedIds.length === 1 && !selectedGroupId ? body : undefined}
+          busy={busy}
+          onClose={() => setOpeningOpen(false)}
+          onCreateDoor={async (options, cutWallId) => {
+            let baseProject = project;
+            if (cutWallId) {
+              const wall = project.bodies.find((b) => b.id === cutWallId);
+              if (wall) {
+                const cutter = openingCutterBody(options);
+                const cutResults = await editor.cad.boolean([wall], [cutter], 'cut');
+                if (cutResults.length) {
+                  baseProject = {
+                    ...project,
+                    bodies: [
+                      ...project.bodies.filter((b) => b.id !== cutWallId),
+                      ...cutResults,
+                    ],
+                  };
+                }
+              }
+            }
+            const next = insertDoor(baseProject, options);
+            if (
+              !(await editor.transact(
+                next.project,
+                `${options.name}: ovipaketti lisätty${cutWallId ? ' ja seinäaukko leikattu' : ''}.`,
+              ))
+            )
+              return false;
+            setEditingBodyId(undefined);
+            setSurfaceMode('new');
+            finishOperation();
+            setSelectedGroupId(next.group.id);
+            setSelectedIds(next.bodies.map((b) => b.id));
+            setSelected(next.bodies[0]?.id);
+            setTool('select');
+            setPanelOpen(true);
+            setTab('objects');
+            return true;
+          }}
+          onCreateWindow={async (options, cutWallId) => {
+            let baseProject = project;
+            if (cutWallId) {
+              const wall = project.bodies.find((b) => b.id === cutWallId);
+              if (wall) {
+                const cutter = openingCutterBody(options);
+                const cutResults = await editor.cad.boolean([wall], [cutter], 'cut');
+                if (cutResults.length) {
+                  baseProject = {
+                    ...project,
+                    bodies: [
+                      ...project.bodies.filter((b) => b.id !== cutWallId),
+                      ...cutResults,
+                    ],
+                  };
+                }
+              }
+            }
+            const next = insertWindow(baseProject, options);
+            if (
+              !(await editor.transact(
+                next.project,
+                `${options.name}: ikkunapaketti lisätty${cutWallId ? ' ja seinäaukko leikattu' : ''}.`,
+              ))
+            )
+              return false;
+            setEditingBodyId(undefined);
+            setSurfaceMode('new');
+            finishOperation();
+            setSelectedGroupId(next.group.id);
+            setSelectedIds(next.bodies.map((b) => b.id));
+            setSelected(next.bodies[0]?.id);
+            setTool('select');
+            setPanelOpen(true);
+            setTab('objects');
+            return true;
+          }}
+        />
+      )}
+      {interiorOpen && (
+        <InteriorLibraryDialog
+          project={project}
+          busy={busy}
+          onClose={() => setInteriorOpen(false)}
+          onCreate={async (options) => {
+            const next = insertInteriorElement(project, options);
+            if (
+              !(await editor.transact(
+                next.project,
+                `${options.name}: sisustuselementti lisätty (${next.bodies.length} osaa).`,
+              ))
+            )
+              return false;
+            setEditingBodyId(undefined);
+            setSurfaceMode('new');
+            finishOperation();
+            setSelectedGroupId(next.group.id);
+            setSelectedIds(next.bodies.map((b) => b.id));
+            setSelected(next.bodies[0]?.id);
+            setTool('select');
+            setPanelOpen(true);
+            setTab('objects');
+            return true;
           }}
         />
       )}

@@ -13,6 +13,8 @@ import {
   MessageSquare,
   Scan,
   Crosshair,
+  DoorOpen,
+  Sofa,
 } from 'lucide-react';
 import type { Tool } from '../viewport/Viewport';
 
@@ -65,6 +67,8 @@ export function ToolRail({
   onTool,
   onShape,
   onCabinet,
+  onOpenings,
+  onInterior,
   onThroughShapes,
   onSweep,
   onRevolve,
@@ -87,6 +91,8 @@ export function ToolRail({
       'rectangle' | 'center-rectangle' | 'circle' | 'ellipse' | 'polygon' | 'sphere' | 'bezier',
   ) => void;
   onCabinet: () => void;
+  onOpenings?: () => void;
+  onInterior?: () => void;
   onThroughShapes: () => void;
   onSweep: () => void;
   onRevolve: () => void;
@@ -460,6 +466,28 @@ export function ToolRail({
             <PanelsTopLeft />
             <span>Levyrunko</span>
           </button>
+          {onOpenings && (
+            <button
+              onClick={() => {
+                setOpen(false);
+                onOpenings();
+              }}
+            >
+              <DoorOpen />
+              <span>Ovi / Ikkuna</span>
+            </button>
+          )}
+          {onInterior && (
+            <button
+              onClick={() => {
+                setOpen(false);
+                onInterior();
+              }}
+            >
+              <Sofa />
+              <span>Sisustuselementit</span>
+            </button>
+          )}
         </div>
       )}
       {measureMenu && (

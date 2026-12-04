@@ -4,7 +4,7 @@ import { drawingFrame } from '../model/drawingViews';
 import { AnnotationProperties } from '../ui/AnnotationProperties';
 import { annotationText, type AnnotationPatch } from '../model/annotationStyle';
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { Download, Ruler, Trash2, X, Eye, EyeOff } from 'lucide-react';
+import { Download, Ruler, Trash2, X, Eye, EyeOff, ZoomIn, ZoomOut } from 'lucide-react';
 import type { CadClient } from '../cad/client';
 import type { BodyMesh, DrawingView, Projection } from '../cad/protocol';
 import {
@@ -24,9 +24,18 @@ import {
 } from '../model/dimensions';
 import { formatLength } from '../model/units';
 import { downloadFile, safeFilename } from '../storage/projects';
-import { createSheet, projectPoint, recommendedScale, viewLabels } from './svg';
+import {
+  createSheet,
+  paperFormats,
+  projectPoint,
+  recommendedScale,
+  viewLabels,
+  type PaperFormat,
+} from './svg';
 import { drawingProject, pickDrawingPoint, type DrawingPick } from './selection';
 import { exportDrawingPDF } from './export';
+import { exportProjectionDXF } from './dxf';
+import { getCachedProjection, setCachedProjection } from './projectionCache';
 import { drawingDimension, shiftDrawingDimension, type DimensionDirection } from './placement';
 
 export function DrawingWorkspace({
@@ -59,6 +68,9 @@ export function DrawingWorkspace({
       (selectedGroupId ? `group:${selectedGroupId}` : selectedIds.length ? 'selection' : 'all'),
   );
   const [view, setView] = useState<DrawingView>(initialView);
+  const [paperFormat, setPaperFormat] = useState<PaperFormat>('a4-landscape');
+  const [zoom, setZoom] = useState(1);
+  const [chainMeasure, setChainMeasure] = useState(false);
   const [manualScale, setManualScale] = useState<number>();
   const [hidden, setHidden] = useState(false);
   const [projection, setProjection] = useState<Projection>();
@@ -110,7 +122,8 @@ export function DrawingWorkspace({
     () => meshes.filter((m) => scoped.bodies.some((b) => b.id === m.id)),
     [meshes, scoped.bodies],
   );
-  const scale = manualScale ?? recommendedScale(scoped, view);
+  const paperSpec = paperFormats[paperFormat];
+  const scale = manualScale ?? recommendedScale(scoped, view, paperFormat);
   useEffect(() => {
     if (
       (target.startsWith('group:') && !project.groups.some((g) => `group:${g.id}` === target)) ||
@@ -125,27 +138,40 @@ export function DrawingWorkspace({
   );
   useEffect(() => {
     let active = true;
-    setProjection(undefined);
     setError('');
     setPicks([]);
     setHover(undefined);
     setCursor(undefined);
-    if (scoped.bodies.length)
-      void cad
-        .project(scoped.bodies, view)
-        .then((p) => {
-          if (active) setProjection(p);
-        })
-        .catch((e) => {
-          if (active) setError(e.message);
-        });
+    if (!scoped.bodies.length) {
+      setProjection(undefined);
+      return;
+    }
+    const cacheKey = `${view}|${projectionKey}`;
+    const cached = getCachedProjection(cacheKey);
+    if (cached) {
+      setProjection(cached);
+      return;
+    }
+    setProjection(undefined);
+    void cad
+      .project(scoped.bodies, view)
+      .then((p) => {
+        setCachedProjection(cacheKey, p);
+        if (active) setProjection(p);
+      })
+      .catch((e) => {
+        if (active) setError(e.message);
+      });
     return () => {
       active = false;
     };
   }, [projectionKey, cad, view]);
   const sheet = useMemo(
-    () => (projection ? createSheet(scoped, projection, view, scale, hidden) : undefined),
-    [projection, scoped, view, scale, hidden],
+    () =>
+      projection
+        ? createSheet(scoped, projection, view, scale, hidden, undefined, paperFormat)
+        : undefined,
+    [projection, scoped, view, scale, hidden, paperFormat],
   );
   const notes = useDrawingAnnotations({
     project,
@@ -235,15 +261,24 @@ export function DrawingWorkspace({
         { ...project, dimensions: [...project.dimensions, { ...candidate, id: uid() }] },
         'Mittaviiva lisätty.',
       )
-    )
-      reset();
+    ) {
+      if (chainMeasure && picks.length === 2) {
+        const lastPick = picks[1];
+        setSelectedDimension(undefined);
+        setPicks([lastPick]);
+        setHover(undefined);
+        endDrag();
+      } else {
+        reset();
+      }
+    }
   };
   const pointer = (e: PointerEvent) => {
     if (!sheet) return;
     const svg = paper.current?.querySelector('svg');
     if (!svg) return;
     const rect = svg.getBoundingClientRect(),
-      px = rect.width / 297;
+      px = rect.width / paperSpec.width;
     const point: [number, number] = [
       ((e.clientX - rect.left) / px - sheet.transform.x) * scale,
       ((e.clientY - rect.top) / px - sheet.transform.y) * scale,
@@ -326,8 +361,27 @@ export function DrawingWorkspace({
             </select>
           </label>
           <button onClick={onSheets}>Luo mitta-arkki</button>
+          <div className="drawing-zoom-bar" aria-label="Arkin zoomaus">
+            <button
+              type="button"
+              aria-label="Loitonna arkkia"
+              onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+            >
+              <ZoomOut size={14} />
+            </button>
+            <button type="button" aria-label="Palauta 100 % zoom" onClick={() => setZoom(1)}>
+              <span>{Math.round(zoom * 100)} %</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Lähennä arkkia"
+              onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+            >
+              <ZoomIn size={14} />
+            </button>
+          </div>
           <span>
-            A4 · {manualScale ? '' : 'Sovitettu · '}1:{scale}
+            {paperSpec.shortLabel} · {manualScale ? '' : 'Sovitettu · '}1:{scale}
           </span>
         </div>
         {notes.toolbar}
@@ -363,6 +417,19 @@ export function DrawingWorkspace({
                 {...notes.events}
                 ref={paper}
                 className={`drawing-paper ${measuring ? 'is-measuring' : ''}`}
+                style={
+                  zoom !== 1 ? { width: `${Math.round(zoom * 100)}%`, maxWidth: 'none' } : undefined
+                }
+                onWheel={(e) => {
+                  if (!e.ctrlKey && !e.metaKey) return;
+                  e.preventDefault();
+                  setZoom((z) =>
+                    Math.max(
+                      0.5,
+                      Math.min(4, Number((z + (e.deltaY < 0 ? 0.2 : -0.2)).toFixed(2))),
+                    ),
+                  );
+                }}
                 onPointerMove={(e) => {
                   const drag = dragRef.current;
                   if (drag && drag.pointerId === e.pointerId) {
@@ -420,7 +487,7 @@ export function DrawingWorkspace({
                         source: dimension,
                         x: e.clientX,
                         y: e.clientY,
-                        ratio: (scale * 297) / svg.getBoundingClientRect().width,
+                        ratio: (scale * paperSpec.width) / svg.getBoundingClientRect().width,
                         pointerId: e.pointerId,
                         moved: false,
                       };
@@ -668,6 +735,22 @@ export function DrawingWorkspace({
         <details className="drawing-options-disclosure">
           <summary>Arkin asetukset</summary>
           <label>
+            Arkkikoko
+            <select
+              aria-label="Arkkikoko"
+              value={paperFormat}
+              onChange={(e) => setPaperFormat(e.target.value as PaperFormat)}
+            >
+              {(
+                Object.entries(paperFormats) as [PaperFormat, (typeof paperFormats)[PaperFormat]][]
+              ).map(([id, spec]) => (
+                <option key={id} value={id}>
+                  {spec.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
             Mittakaava
             <select
               aria-label="Mittakaava"
@@ -685,10 +768,18 @@ export function DrawingWorkspace({
             </select>
           </label>
           <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={chainMeasure}
+              onChange={(e) => setChainMeasure(e.target.checked)}
+            />
+            Ketjumitta (jatkaa automaattisesti edellisestä pisteestä)
+          </label>
+          <label className="checkbox-label">
             <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} />
             Näytä piiloviivat
           </label>
-          <p className="muted">A4 vaaka · millimetrit</p>
+          <p className="muted">{paperSpec.label} · millimetrit · Ctrl+rulla zoomaa</p>
         </details>
         <div className="drawing-export">
           <button
@@ -722,7 +813,21 @@ export function DrawingWorkspace({
           >
             Vie SVG-mittakuva
           </button>
-          <p className="muted">Tulosta PDF 100 % koossa.</p>
+          <button
+            className="button outlined full"
+            disabled={busy || !projection}
+            onClick={() =>
+              projection &&
+              downloadFile(
+                exportProjectionDXF(projection, { includeHidden: hidden }),
+                `${safeFilename(project.name)}-${view}.dxf`,
+                'application/dxf',
+              )
+            }
+          >
+            Vie DXF (1:1 mm · CNC/CAD)
+          </button>
+          <p className="muted">Tulosta PDF 100 % koossa · DXF on aina 1:1 millimetreinä.</p>
         </div>
       </aside>
     </section>

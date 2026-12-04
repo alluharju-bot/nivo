@@ -169,10 +169,43 @@ function annotationBounds(
   }
   return [x, y, right - x, bottom - y] as const;
 }
-export function recommendedScale(project: Project, view: DrawingView): number {
+export type PaperFormat = 'a4-landscape' | 'a4-portrait' | 'a3-landscape';
+export const paperFormats: Record<
+  PaperFormat,
+  { width: number; height: number; label: string; shortLabel: string; area: DrawingArea }
+> = {
+  'a4-landscape': {
+    width: 297,
+    height: 210,
+    label: 'A4 vaaka · 297 × 210 mm',
+    shortLabel: 'A4',
+    area: { x: 22, y: 34.5, width: 253, height: 130 },
+  },
+  'a4-portrait': {
+    width: 210,
+    height: 297,
+    label: 'A4 pysty · 210 × 297 mm',
+    shortLabel: 'A4 pysty',
+    area: { x: 20, y: 34.5, width: 170, height: 220 },
+  },
+  'a3-landscape': {
+    width: 420,
+    height: 297,
+    label: 'A3 vaaka · 420 × 297 mm',
+    shortLabel: 'A3',
+    area: { x: 24, y: 34.5, width: 372, height: 216 },
+  },
+};
+
+export function recommendedScale(
+  project: Project,
+  view: DrawingView,
+  paper: PaperFormat = 'a4-landscape',
+): number {
   const { min, max } = bounds(project.bodies.filter((b) => b.purpose !== 'construction'));
   const a = projectPoint(min, view),
     b = projectPoint(max, view);
+  const { width: maxW, height: maxH } = paperFormats[paper].area;
   return (
     [1, 2, 5, 10, 20, 50, 100, 500, 1000].find((scale) => {
       const layout = dimensionLayout(project, view, scale);
@@ -182,7 +215,7 @@ export function recommendedScale(project: Project, view: DrawingView): number {
         Math.abs(b[0] - a[0]),
         Math.abs(b[1] - a[1]),
       ]);
-      return box[2] / scale + layout.left <= 253 && box[3] / scale + layout.bottom <= 130;
+      return box[2] / scale + layout.left <= maxW && box[3] / scale + layout.bottom <= maxH;
     }) ?? 1000
   );
 }
@@ -205,15 +238,21 @@ export function createSheet(
   view: DrawingView,
   scale: number,
   hidden = false,
-  area: DrawingArea = { x: 22, y: 34.5, width: 253, height: 130 },
+  area?: DrawingArea,
+  paper: PaperFormat = 'a4-landscape',
 ): Sheet {
+  const spec = paperFormats[paper];
+  const drawArea = area ?? spec.area;
+  const pw = spec.width;
+  const ph = spec.height;
   const [bx, by, bw, bh] = projection.viewBox;
   const layout = dimensionLayout(project, view, scale);
   const box = annotationBounds(project, view, scale, [bx, by, bw, bh]);
-  const tx = area.x + area.width / 2 + layout.left / 2 - (box[0] + box[2] / 2) / scale,
-    ty = area.y + area.height / 2 - layout.bottom / 2 - (box[1] + box[3] / 2) / scale;
+  const tx = drawArea.x + drawArea.width / 2 + layout.left / 2 - (box[0] + box[2] / 2) / scale,
+    ty = drawArea.y + drawArea.height / 2 - layout.bottom / 2 - (box[1] + box[3] / 2) / scale;
   const fits =
-    box[2] / scale + layout.left <= area.width && box[3] / scale + layout.bottom <= area.height;
+    box[2] / scale + layout.left <= drawArea.width &&
+    box[3] / scale + layout.bottom <= drawArea.height;
   const { orphanCount } = layout;
   const lines: string[] = [];
   for (const d of layout.rows) {
@@ -280,12 +319,15 @@ export function createSheet(
     ${paths(projection.visible)}
   </g>${markupContent}
   <g fill="none" color="#243630" stroke="#475a51" stroke-width="0.25" stroke-linecap="round">${lines.join('')}</g>`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="297mm" height="210mm" viewBox="0 0 297 210" role="img" aria-label="${viewLabels[view]}, mittakaava 1:${scale}">
-  <rect width="297" height="210" fill="white"/>
-  <g fill="none" stroke="#243630" stroke-width="0.2"><rect x="10" y="10" width="277" height="190"/><path d="M10 177H287 M205 177V200 M250 177V200"/></g>
-  <g font-family="Arial, sans-serif" fill="#243630"><text x="18" y="22" font-size="3" letter-spacing="0.7">NIVO / MITTAKUVA</text><text x="279" y="22" font-size="3" text-anchor="end">${viewLabels[view]} · mm</text></g>
+  const tbY = ph - 33;
+  const col1X = pw - 92;
+  const col2X = pw - 47;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}mm" height="${ph}mm" viewBox="0 0 ${pw} ${ph}" role="img" aria-label="${viewLabels[view]}, mittakaava 1:${scale}">
+  <rect width="${pw}" height="${ph}" fill="white"/>
+  <g fill="none" stroke="#243630" stroke-width="0.2"><rect x="10" y="10" width="${pw - 20}" height="${ph - 20}"/><path d="M10 ${tbY}H${pw - 10} M${col1X} ${tbY}V${ph - 10} M${col2X} ${tbY}V${ph - 10}"/></g>
+  <g font-family="Arial, sans-serif" fill="#243630"><text x="18" y="22" font-size="3" letter-spacing="0.7">NIVO / MITTAKUVA</text><text x="${pw - 18}" y="22" font-size="3" text-anchor="end">${viewLabels[view]} · mm</text></g>
   ${content}
-  <g font-family="Arial, sans-serif" fill="#243630"><text x="15" y="183" font-size="2.2" fill="#6d7872">PROJEKTI</text><text x="15" y="190" font-size="4.2">${escapeXml(project.name)}</text><text x="15" y="196" font-size="2.5">Tulosta 100 % koossa. Älä sovita sivulle.</text><text x="210" y="183" font-size="2.2" fill="#6d7872">MITTAKAAVA / ARKKI</text><text x="210" y="190" font-size="4">1:${scale}</text><text x="210" y="196" font-size="2.5">A4 · 297 × 210 mm</text><text x="255" y="183" font-size="2.2" fill="#6d7872">PÄIVÄYS</text><text x="255" y="190" font-size="3">${escapeXml(project.updatedAt.slice(0, 10))}</text><text x="255" y="196" font-size="2.5">${viewLabels[view]}</text></g>
+  <g font-family="Arial, sans-serif" fill="#243630"><text x="15" y="${tbY + 6}" font-size="2.2" fill="#6d7872">PROJEKTI</text><text x="15" y="${tbY + 13}" font-size="4.2">${escapeXml(project.name)}</text><text x="15" y="${tbY + 19}" font-size="2.5">Tulosta 100 % koossa. Älä sovita sivulle.</text><text x="${col1X + 5}" y="${tbY + 6}" font-size="2.2" fill="#6d7872">MITTAKAAVA / ARKKI</text><text x="${col1X + 5}" y="${tbY + 13}" font-size="4">1:${scale}</text><text x="${col1X + 5}" y="${tbY + 19}" font-size="2.5">${spec.shortLabel} · ${pw} × ${ph} mm</text><text x="${col2X + 5}" y="${tbY + 6}" font-size="2.2" fill="#6d7872">PÄIVÄYS</text><text x="${col2X + 5}" y="${tbY + 13}" font-size="3">${escapeXml(project.updatedAt.slice(0, 10))}</text><text x="${col2X + 5}" y="${tbY + 19}" font-size="2.5">${viewLabels[view]}</text></g>
   </svg>`;
   return { svg, content, fits, orphanCount, transform: { x: tx, y: ty, scale } };
 }
