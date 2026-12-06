@@ -70,73 +70,115 @@
     "author": "Grab3D"
   },
   {
-    "id": "loungeSofa",
-    "name": "Vierassohva",
+    "id": "olive",
+    "name": "Oliivipuu",
+    "category": "Viherkasvit",
+    "description": "Kaksimetrinen oliivipuu mattapintaisessa vaaleassa ruukussa. Kolme lehtisävyä ja kapea, haaroittuva runko.",
+    "author": "Innerscene"
+  },
+  {
+    "id": "strelitzia",
+    "name": "Kolibrikukka",
+    "category": "Viherkasvit",
+    "description": "Leveät, suonikkaat lehdet kohoavat viuhkaksi kahvallisesta punoskorista. Korkeus noin 1,9 m.",
+    "author": "Mint"
+  },
+  {
+    "id": "kentia",
+    "name": "Kentiapalmu",
+    "category": "Viherkasvit",
+    "description": "Pitkät, kaartuvat lehdet ja sirot varret. Vaalea punosruukku aluslautasella, korkeus noin 1,85 m.",
+    "author": "Mint"
+  },
+  {
+    "id": "calathea",
+    "name": "Ruukkumaija",
+    "category": "Viherkasvit",
+    "description": "36 cm korkea kasvi työpöydälle tai senkille. Kirjavat lehdet, violetit lehtien alapinnat ja vaaleanvihreä keramiikkaruukku.",
+    "author": "Mint"
+  },
+  {
+    "id": "haworthia",
+    "name": "Haworthia-mehikasvi",
+    "category": "Viherkasvit",
+    "description": "Pieni mehikasvi, jonka suipot lehdet muodostavat raidallisen ruusukkeen.",
+    "author": "James Ray Cock / Poly Haven"
+  },
+  {
+    "id": "globe",
+    "name": "Globe-jalkalamppu",
+    "category": "Valaisimet",
+    "description": "Opaalilasi, harjattu messinkivarsi ja pyöreä jalka istuinryhmän viereen.",
+    "author": "Innerscene"
+  },
+  {
+    "id": "cove",
+    "name": "Cove-pöytälamppu",
+    "category": "Valaisimet",
+    "description": "Lasitettu keraaminen jalka, pronssinsävyinen kaulus ja kudottu kangasvarjostin.",
+    "author": "Innerscene"
+  },
+  {
+    "id": "mushroom",
+    "name": "Mushroom-pöytälamppu",
+    "category": "Valaisimet",
+    "description": "Matalan salvianvihreän kuvun alla on lämminsävyinen opaalihajotin.",
+    "author": "Innerscene"
+  },
+  {
+    "id": "jarvimaisema",
+    "name": "Järvimaisema · Akseli Gallen-Kallela",
+    "category": "Taide",
+    "description": "Vuoden 1911 maalauksen taidejäljennös. Kansallisgallerian teoskuvasta mallinnettu profiloitu puukehys.",
+    "author": "Akseli Gallen-Kallela / Kansallisgalleria"
+  },
+  {
+    "id": "haven-sofa",
+    "name": "HAVEN-vierassohva",
     "category": "Tuolit",
-    "description": "Kahden hengen sohva vierailijoiden istuinryhmään.",
-    "author": "Kenney"
+    "description": "Kahden istuttava sohva, jossa on pehmeä vaalea kangasverhoilu.",
+    "author": "Innerscene"
   },
   {
-    "id": "tableCoffee",
-    "name": "Sohvapöytä",
+    "id": "quarry-table",
+    "name": "Quarry Pair -sohvapöytä",
     "category": "Pöydät",
-    "description": "Matala pöytä nojatuolien ja sohvan väliin.",
-    "author": "Kenney"
+    "description": "Matala travertiinipöytä, jonka pitkänomainen kansi lepää kahdella kivijalalla.",
+    "author": "Innerscene"
   },
   {
-    "id": "pottedPlant",
-    "name": "Viherkasvi",
-    "category": "Sisustustuotteet",
-    "description": "Lattialle sijoitettava lehtevä ruukkukasvi.",
-    "author": "Kenney"
-  },
-  {
-    "id": "plantSmall1",
-    "name": "Pöytäkasvi",
-    "category": "Sisustustuotteet",
-    "description": "Pieni ruukkukasvi työpöydälle tai hyllyyn.",
-    "author": "Kenney"
-  },
-  {
-    "id": "lampRoundFloor",
-    "name": "Lukuvalaisin",
-    "category": "Sisustustuotteet",
-    "description": "Lattiavalaisin vierasryhmän viereen.",
-    "author": "Kenney"
-  },
-  {
-    "id": "coatRackStanding",
+    "id": "coat-stand",
     "name": "Pystynaulakko",
-    "category": "Sisustustuotteet",
-    "description": "Vapaasti seisova naulakko huoneen sisäänkäynnille.",
-    "author": "Kenney"
+    "category": "Tilanjako ja säilytys",
+    "description": "Vapaasti seisova puinen naulakko sisäänkäynnille.",
+    "author": "Innerscene"
   },
   {
-    "id": "laptop",
+    "id": "espresso",
+    "name": "Espressokone",
+    "category": "Tarjoilu",
+    "description": "Kiillotettu teräskuori, kahva ja painemittari kahvitasolle.",
+    "author": "Innerscene"
+  },
+  {
+    "id": "notebook",
     "name": "Kannettava tietokone",
     "category": "Työpiste",
-    "description": "Avoin kannettava tietokone.",
-    "author": "Kenney"
+    "description": "Avoin 15,6 tuuman kannettava, jossa on mattamusta runko ja tumma näyttö.",
+    "author": "Innerscene"
   },
   {
-    "id": "computerKeyboard",
-    "name": "Näppäimistö",
+    "id": "slim-keyboard",
+    "name": "Langaton näppäimistö",
     "category": "Työpiste",
-    "description": "Erillinen näppäimistö työpisteelle.",
-    "author": "Kenney"
+    "description": "Matala hopeanvärinen runko ja vaaleat, merkityt näppäimet.",
+    "author": "Innerscene"
   },
   {
-    "id": "computerMouse",
-    "name": "Hiiri",
+    "id": "palm-mouse",
+    "name": "Palm-hiiri",
     "category": "Työpiste",
-    "description": "Pöytänäytön ja näppäimistön pariksi.",
-    "author": "Kenney"
-  },
-  {
-    "id": "kitchenCoffeeMachine",
-    "name": "Kahvinkeitin",
-    "category": "Sisustustuotteet",
-    "description": "Kahvinkeitin huoneen tarjoilutasolle.",
-    "author": "Kenney"
+    "description": "Kompakti langaton hiiri. Vaalea kuori ja hiilenharmaa alaosa.",
+    "author": "Innerscene"
   }
 ]
