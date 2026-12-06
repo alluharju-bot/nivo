@@ -8,6 +8,7 @@ import {
   buildLocalBridgeJobSpec,
   buildLocalBridgeStillJobSpec,
   computeSceneCacheKey,
+  checkBridgeUploadSize,
   detectLocalGpuBridge,
   normalizeBridgeUrl,
   packBridgePayload,
@@ -17,6 +18,36 @@ import type { BodyMesh } from '../cad/protocol';
 
 describe('GPU bridge connection feedback', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('accepts a legacy-sized packet without an additional probe', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await checkBridgeUploadSize(512 * 1024 ** 2, 'http://localhost:47291', '');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('accepts 834 MiB on the updated service and checks its exact packet limit', async () => {
+    const limit = 2 * 1024 ** 3;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ ok: true, maxUploadBytes: limit })),
+    );
+    await checkBridgeUploadSize(834 * 1024 ** 2, 'http://localhost:47291', '');
+    await checkBridgeUploadSize(limit, 'http://localhost:47291', '');
+    await expect(checkBridgeUploadSize(limit + 1, 'http://localhost:47291', '')).rejects.toThrow(
+      '2048 MiB',
+    );
+  });
+
+  it('identifies an old service when a large packet needs the update', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ ok: true, version: 3 })),
+    );
+    await expect(
+      checkBridgeUploadSize(834 * 1024 ** 2, 'http://localhost:47291', ''),
+    ).rejects.toThrow('käynnistä palvelu uudelleen');
+  });
 
   it('explains a denied loopback permission when the browser rejects the connection', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));

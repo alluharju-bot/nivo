@@ -15,6 +15,6 @@ export default defineConfig(({ mode }) => {
     plugins: [react()],
     worker: { format: 'es' },
     optimizeDeps: { exclude: ['replicad-opencascadejs'] },
-    test: { include: ['src/**/*.test.ts'] },
+    test: { include: ['src/**/*.test.ts', 'tools/render-bridge/*.test.mjs'] },
   };
 });

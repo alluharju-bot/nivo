@@ -14,6 +14,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { MAX_UPLOAD_BYTES, receiveScene } from './upload.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -40,7 +41,6 @@ const AUTH_TOKEN =
   (tokenFlagIdx >= 0 && cliArgs[tokenFlagIdx + 1]) ||
   process.env.NIVO_BRIDGE_TOKEN ||
   (isLoopback ? '' : crypto.randomBytes(6).toString('hex'));
-const MAX_UPLOAD_BYTES = 512 * 1024 * 1024; // 512 MiB
 
 function getLanAddresses() {
   const result = [];
@@ -189,12 +189,11 @@ const MAX_CACHED_SCENES = 3;
 const sceneCache = new Map();
 const SCENE_HASH_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 
-async function storeCachedScene(hash, glbBuffer) {
-  if (!SCENE_HASH_RE.test(hash) || glbBuffer.length === 0) return null;
+async function storeCachedScene(hash, scenePath, size) {
   await fsp.mkdir(sceneCacheDir, { recursive: true });
   const filePath = path.join(sceneCacheDir, `${hash}.glb`);
-  await fsp.writeFile(filePath, glbBuffer);
-  sceneCache.set(hash, { filePath, size: glbBuffer.length, usedAt: Date.now() });
+  await fsp.rename(scenePath, filePath);
+  sceneCache.set(hash, { filePath, size, usedAt: Date.now() });
   while (sceneCache.size > MAX_CACHED_SCENES) {
     let oldestKey = null;
     let oldestTime = Infinity;
@@ -266,25 +265,6 @@ async function cleanupJob(job) {
   if (job.dir) {
     await fsp.rm(job.dir, { recursive: true, force: true }).catch(() => {});
   }
-}
-
-/** Read framed binary payload: [4B uint32BE jsonLen][json UTF-8][raw GLB bytes]. */
-function readBinaryBody(req, limitBytes) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    req.on('data', (chunk) => {
-      total += chunk.length;
-      if (total > limitBytes) {
-        reject(new Error('Renderöintipaketti ylittää 512 Mt rajan.'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
-  });
 }
 
 async function startBlenderJob(job) {
@@ -410,7 +390,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/health') {
-    sendJson(req, res, 200, { ...healthInfo, busy: activeJobId !== null });
+    sendJson(req, res, 200, {
+      ...healthInfo,
+      busy: activeJobId !== null,
+      maxUploadBytes: MAX_UPLOAD_BYTES,
+    });
     return;
   }
 
@@ -431,17 +415,16 @@ const server = http.createServer(async (req, res) => {
       sendJson(req, res, 409, { error: 'Toinen GPU-renderöinti on jo käynnissä.' });
       return;
     }
+    const id = crypto.randomUUID();
+    activeJobId = id;
+    let dir;
     try {
-      const body = await readBinaryBody(req, MAX_UPLOAD_BYTES);
-      if (body.length < 8) throw new Error('Tyhjä renderöintipaketti.');
-      const jsonLen = body.readUInt32BE(0);
-      if (jsonLen < 2 || 4 + jsonLen > body.length)
-        throw new Error('Virheellinen paketin otsikko.');
-      const jobSpec = JSON.parse(body.subarray(4, 4 + jsonLen).toString('utf8'));
-      const glbBuffer = body.subarray(4 + jsonLen);
+      dir = await fsp.mkdtemp(path.join(os.tmpdir(), `nivo-gpu-${id.slice(0, 8)}-`));
+      const scenePath = path.join(dir, 'scene.glb');
+      const { jobSpec, sceneBytes } = await receiveScene(req, scenePath);
 
       let glbPath = null;
-      if (glbBuffer.length === 0) {
+      if (sceneBytes === 0) {
         const cached = getCachedScene(jobSpec.sceneHash);
         if (!cached) {
           sendJson(req, res, 409, { error: 'GLB_CACHE_MISS' });
@@ -453,8 +436,6 @@ const server = http.createServer(async (req, res) => {
         );
       }
 
-      const id = crypto.randomUUID();
-      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), `nivo-gpu-${id.slice(0, 8)}-`));
       if (!jobSpec.hdriPath && fs.existsSync(defaultHdriPath)) {
         jobSpec.hdriPath = defaultHdriPath;
       }
@@ -462,9 +443,7 @@ const server = http.createServer(async (req, res) => {
       if (glbPath) {
         jobSpec.glbPath = glbPath;
       } else if (jobSpec.sceneHash && SCENE_HASH_RE.test(jobSpec.sceneHash)) {
-        jobSpec.glbPath = await storeCachedScene(jobSpec.sceneHash, glbBuffer);
-      } else {
-        await fsp.writeFile(path.join(dir, 'scene.glb'), glbBuffer);
+        jobSpec.glbPath = await storeCachedScene(jobSpec.sceneHash, scenePath, sceneBytes);
       }
       await fsp.writeFile(path.join(dir, 'job.json'), JSON.stringify(jobSpec, null, 2));
 
@@ -480,7 +459,6 @@ const server = http.createServer(async (req, res) => {
         lastEvent: null,
       };
       jobs.set(id, job);
-      activeJobId = id;
       void startBlenderJob(job);
       sendJson(req, res, 202, {
         id,
@@ -489,7 +467,13 @@ const server = http.createServer(async (req, res) => {
         totalFrames: job.totalFrames,
       });
     } catch (err) {
-      sendJson(req, res, 400, { error: err.message });
+      if (!res.destroyed) sendJson(req, res, err.statusCode || 400, { error: err.message });
+    } finally {
+      if (!jobs.has(id)) {
+        if (activeJobId === id) activeJobId = null;
+        req.resume();
+        if (dir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      }
     }
     return;
   }

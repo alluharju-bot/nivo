@@ -123,6 +123,7 @@ export type LocalBridgeHealth = {
   ok: boolean;
   version?: number;
   capabilities?: string[];
+  maxUploadBytes?: number;
   authRequired?: boolean;
   lanMode?: boolean;
   blenderVersion?: string;
@@ -217,6 +218,24 @@ export async function detectLocalGpuBridge(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function checkBridgeUploadSize(bytes: number, baseUrl: string, token: string) {
+  const mib = 1024 ** 2;
+  // Every existing bridge accepts up to 512 MiB. Only larger jobs need to negotiate.
+  if (bytes <= 512 * mib) return;
+  const bridge = await detectLocalGpuBridge(baseUrl, undefined, token);
+  if (!bridge.ok) throw new Error(bridge.error || 'Tarkista GPU-yhteys ja yritä uudelleen.');
+  const size = Math.ceil(bytes / mib);
+  const limit = bridge.maxUploadBytes;
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0)
+    throw new Error(
+      `Mallipaketti on ${size} MiB. Käynnissä olevan GPU-palvelun raja on 512 MiB. Päivitä Nivo GPU-koneella ja käynnistä palvelu uudelleen komennolla npm run render:gpu.`,
+    );
+  if (bytes > limit)
+    throw new Error(
+      `Mallipaketti on ${size} MiB. GPU-palvelun raja on ${Math.floor(limit / mib)} MiB. Pienennä mallia tai tekstuureja ja yritä uudelleen.`,
+    );
 }
 
 /** Frame binary bridge payload: [4B uint32BE jsonLength][UTF-8 job.json][raw scene.glb]. */
@@ -833,12 +852,13 @@ async function executeBridgeJob(params: {
     const jsonBytes = new TextEncoder().encode(JSON.stringify(jobSpec));
     const header = new Uint8Array(4);
     new DataView(header.buffer).setUint32(0, jsonBytes.byteLength, false);
+    await checkBridgeUploadSize(
+      header.byteLength + jsonBytes.byteLength + glb.byteLength,
+      baseUrl,
+      token,
+    );
+    signal.throwIfAborted();
     const payload = new Blob([header, jsonBytes, glb], { type: 'application/octet-stream' });
-    // Older bridges close the connection on oversized uploads before sending an HTTP response.
-    if (payload.size > 512 * 1024 * 1024)
-      throw new Error(
-        `Mallipaketti on ${Math.ceil(payload.size / (1024 * 1024))} MiB. GPU-palvelun raja on 512 MiB. Pienennä mallia tai tekstuureja ja yritä uudelleen.`,
-      );
     return bridgeTransfer(
       () =>
         fetch(`${baseUrl}/jobs`, {
