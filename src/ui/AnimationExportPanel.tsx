@@ -142,7 +142,7 @@ export function AnimationExportPanel({
   const keys = s.clip?.camera?.keys ?? [];
 
   const checkBridge = async (autoSelect = false) => {
-    const info = await detectLocalGpuBridge();
+    const info = await detectLocalGpuBridge(undefined, autoSelect ? 3000 : undefined);
     if (!mounted.current) return;
     setBridge(info);
     if (autoSelect && info?.ok && !userPickedEngine.current) {
@@ -284,9 +284,7 @@ export function AnimationExportPanel({
         const liveBridge = await detectLocalGpuBridge();
         if (mounted.current) setBridge(liveBridge);
         if (!liveBridge?.ok)
-          throw new Error(
-            'Paikallinen GPU-kiihdytin ei ole käynnissä. Käynnistä se komennolla: npm run render:gpu',
-          );
+          throw new Error(liveBridge.error || 'Tarkista GPU-yhteys ja yritä uudelleen.');
         const result = await runLocalGpuRender(
           project,
           s.meshes,
@@ -567,7 +565,7 @@ export function AnimationExportPanel({
               <option value="gpu">
                 {bridge?.ok
                   ? `Paikallinen GPU · ${bridge.backend} (suositus)`
-                  : 'Paikallinen GPU-kiihdytin (ei käynnissä)'}
+                  : 'Paikallinen GPU-kiihdytin (Cycles)'}
               </option>
               <option value="trace">Säteenseuranta · selain (WebGL)</option>
               <option value="pbr">Nopea PBR · selain (luonnos)</option>
@@ -822,7 +820,7 @@ export function AnimationExportPanel({
                       >
                         <option value="oidn-accurate">OIDN · tarkka (suositus)</option>
                         <option value="oidn-fast">OIDN · nopea</option>
-                        {(!bridge || bridge.backend === 'OPTIX') && (
+                        {(!bridge?.ok || bridge.backend === 'OPTIX') && (
                           <option value="optix">OptiX · RTX Tensor (nopein)</option>
                         )}
                       </select>
@@ -952,7 +950,7 @@ export function AnimationExportPanel({
             <p className="muted">
               {bridge?.ok
                 ? `Paikallinen GPU-kiihdytin valmis: ${bridge.device} (${bridge.backend}, Blender ${bridge.blenderVersion}). Analyyttiset LED-valot, arkkitehtilasi, Micro-Bevel, AgX-kontrasti ja mallin välimuisti aktiivisina.`
-                : 'Paikallista GPU-kiihdytintä ei havaittu. Käynnistä se päätteessä komennolla: npm run render:gpu (tai LAN-mobiilikäyttöön: npm run render:gpu:lan).'}
+                : bridge?.error || 'Tarkistetaan GPU-yhteyttä…'}
             </p>
             <GpuBridgeConnection
               bridge={bridge}

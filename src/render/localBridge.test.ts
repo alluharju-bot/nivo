@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parseProject, type Body } from '../model/project';
 import { defaultAppearance } from '../model/materials';
@@ -8,11 +8,38 @@ import {
   buildLocalBridgeJobSpec,
   buildLocalBridgeStillJobSpec,
   computeSceneCacheKey,
+  detectLocalGpuBridge,
   normalizeBridgeUrl,
   packBridgePayload,
 } from './localBridge';
 import { renderDefaults } from './scene';
 import type { BodyMesh } from '../cad/protocol';
+
+describe('GPU bridge connection feedback', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('explains a denied loopback permission when the browser rejects the connection', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    const query = vi.fn().mockResolvedValue({ state: 'denied' });
+    vi.stubGlobal('navigator', { permissions: { query } });
+    const info = await detectLocalGpuBridge();
+    expect(query).toHaveBeenCalledWith({ name: 'loopback-network' });
+    expect(info.ok).toBe(false);
+    expect(info.error).toContain('sivusto-oikeuksissa');
+  });
+
+  it('provides a service check when the permission API is unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    vi.stubGlobal('navigator', {});
+    expect((await detectLocalGpuBridge()).error).toContain('npm run render:gpu');
+  });
+
+  it('preserves the service error from a reachable bridge', async () => {
+    const reply = { ok: false, error: 'Blender-tunnistus aikakatkaistiin.' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(reply)));
+    expect(await detectLocalGpuBridge()).toEqual(reply);
+  });
+});
 
 function boxMesh(id: string, w: number, d: number, h: number): BodyMesh {
   const vertices = [

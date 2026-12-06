@@ -312,14 +312,14 @@ export function RenderStage(props: Props) {
       api.current = undefined;
     };
   }, [generation]);
-  const checkGpuBridge = async () => {
-    const info = await detectLocalGpuBridge();
+  const checkGpuBridge = async (timeoutMs?: number) => {
+    const info = await detectLocalGpuBridge(undefined, timeoutMs);
     if (mounted.current) setGpuBridge(info);
     return info;
   };
   useEffect(() => {
     mounted.current = true;
-    const raf = window.requestAnimationFrame(() => void checkGpuBridge());
+    const raf = window.requestAnimationFrame(() => void checkGpuBridge(3000));
     return () => {
       mounted.current = false;
       window.cancelAnimationFrame(raf);
@@ -561,9 +561,7 @@ export function RenderStage(props: Props) {
     if (!api.current || gpuRunning || exporting || !bodies.length) return;
     const live = await checkGpuBridge();
     if (!live?.ok) {
-      setError(
-        'GPU-kiihdytin ei ole käynnissä. Käynnistä se päätteessä komennolla: npm run render:gpu (tai LAN-mobiilikäyttöön: npm run render:gpu:lan)',
-      );
+      setError(live.error || 'Tarkista GPU-yhteys ja yritä uudelleen.');
       return;
     }
     const views =
@@ -1473,7 +1471,7 @@ export function RenderStage(props: Props) {
                   >
                     <option value="oidn-accurate">OIDN · tarkka (suositus)</option>
                     <option value="oidn-fast">OIDN · nopea</option>
-                    {(!gpuBridge || gpuBridge.backend === 'OPTIX') && (
+                    {(!gpuBridge?.ok || gpuBridge.backend === 'OPTIX') && (
                       <option value="optix">OptiX · RTX Tensor (nopein)</option>
                     )}
                   </select>
@@ -1604,7 +1602,7 @@ export function RenderStage(props: Props) {
                 <p className="muted">
                   {gpuBridge?.ok
                     ? `GPU valmis: ${gpuBridge.device} (${gpuBridge.backend}, Blender ${gpuBridge.blenderVersion}). Analyyttiset LED-valot, Micro-Bevel, arkkitehtilasi ja mallin välimuisti aktiivisina.`
-                    : 'GPU-siltaa ei havaittu. Käynnistä pöytäkoneella: npm run render:gpu (tai LAN-mobiilikäyttöön: npm run render:gpu:lan).'}
+                    : gpuBridge?.error || 'Tarkistetaan GPU-yhteyttä…'}
                 </p>
                 <GpuBridgeConnection
                   bridge={gpuBridge}

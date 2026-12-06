@@ -73,6 +73,52 @@ function withBridgeToken(url: string, token?: string): string {
   return `${url}${sep}token=${encodeURIComponent(token)}`;
 }
 
+async function bridgeConnectionHelp(baseUrl: string): Promise<string> {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return 'Tarkista GPU-sillan osoite kohdasta Etä-GPU / mobiiliyhteys.';
+  }
+  const loopback = /^(localhost|127\.[\d.]+|\[::1\])$/i.test(url.hostname);
+  const permissionHelp =
+    'Salli Nivon sivusto-oikeuksissa yhteys paikalliseen laitteeseen tai lähiverkkoon ja tarkista GPU-yhteys uudelleen.';
+  let permissionGranted = false;
+  for (const name of [loopback ? 'loopback-network' : 'local-network', 'local-network-access']) {
+    try {
+      const { state } = await navigator.permissions.query({ name: name as PermissionName });
+      if (state === 'denied') return 'Selain estää paikallisen verkkoyhteyden. ' + permissionHelp;
+      permissionGranted = state === 'granted';
+      break;
+    } catch {
+      // Older browsers may support only the combined permission, or neither name.
+    }
+  }
+  const serviceHelp = loopback
+    ? 'Tarkista, että npm run render:gpu on käynnissä tällä koneella.'
+    : 'Tarkista GPU-palvelimen osoite ja yhteys siihen.';
+  return `Yhteysosoite on ${url.origin}. ${serviceHelp} ${permissionGranted ? 'Tarkista GPU-yhteys uudelleen.' : permissionHelp}`;
+}
+
+async function bridgeTransfer<T>(
+  transfer: () => Promise<T>,
+  stage: string,
+  baseUrl: string,
+  signal: AbortSignal,
+): Promise<T> {
+  try {
+    return await transfer();
+  } catch (error) {
+    signal.throwIfAborted();
+    if (
+      !(error instanceof TypeError) &&
+      !(error instanceof DOMException && error.name === 'NetworkError')
+    )
+      throw error;
+    throw new Error(`${stage} ${await bridgeConnectionHelp(baseUrl)}`, { cause: error });
+  }
+}
+
 export type LocalBridgeHealth = {
   ok: boolean;
   version?: number;
@@ -130,14 +176,14 @@ export type BridgeSpotLightSpec = {
 /** Probe whether a user's local (or LAN-configured) Nivo GPU Accelerator bridge is running. */
 export async function detectLocalGpuBridge(
   baseUrl?: string,
-  timeoutMs = 3000,
+  timeoutMs = 15000,
   token?: string,
-): Promise<LocalBridgeHealth | undefined> {
+): Promise<LocalBridgeHealth> {
   const cfg = getLocalBridgeConfig();
   const targetUrl = normalizeBridgeUrl(baseUrl ?? cfg.url);
   const authToken = token ?? cfg.token;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${targetUrl}/health`, {
       signal: controller.signal,
@@ -151,12 +197,25 @@ export async function detectLocalGpuBridge(
         error: 'Parituskoodi (token) puuttuu tai on virheellinen.',
       };
     }
-    if (!response.ok) return undefined;
-    return (await response.json()) as LocalBridgeHealth;
+    if (!response.ok)
+      return {
+        ok: false,
+        error: `GPU-palvelin vastasi HTTP-virheellä ${response.status}. Tarkista GPU-sillan osoite.`,
+      };
+    const info = await response.json().catch(() => null);
+    if (typeof info?.ok !== 'boolean')
+      return {
+        ok: false,
+        error: 'Osoitteesta ei saatu Nivon GPU-palvelimen tilatietoja. Tarkista GPU-sillan osoite.',
+      };
+    return info as LocalBridgeHealth;
   } catch {
-    return undefined;
+    const reason = controller.signal.aborted
+      ? 'GPU-yhteyden tarkistus aikakatkaistiin.'
+      : 'GPU-palvelimeen ei saatu yhteyttä.';
+    return { ok: false, error: `${reason} ${await bridgeConnectionHelp(targetUrl)}` };
   } finally {
-    window.clearTimeout(timer);
+    clearTimeout(timer);
   }
 }
 
@@ -736,6 +795,19 @@ async function executeBridgeJob(params: {
   const cfg = getLocalBridgeConfig();
   const baseUrl = normalizeBridgeUrl(params.baseUrl ?? cfg.url);
   const token = params.token ?? cfg.token;
+  const prepareScene = async () => {
+    try {
+      return await exportBridgeGlb(visibleBodies, meshes, assets, { signal, ...exportOptions });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message))
+        throw new Error(
+          'Mallin pakkaaminen keskeytyi, koska selain ei saanut ladattua renderöintiin tarvittavaa tiedostoa. Tarkista verkkoyhteys, päivitä Nivo ja yritä uudelleen.',
+          { cause: error },
+        );
+      throw error;
+    }
+  };
 
   signal.throwIfAborted();
   const hasCachedGlb = await checkBridgeSceneCache(baseUrl, sceneHash, token, signal);
@@ -752,10 +824,7 @@ async function executeBridgeJob(params: {
       stage: 'preparing',
       message: 'Pakataan 3D-mallia ja materiaaleja GPU-kiihdyttimelle',
     });
-    glbBuffer = await exportBridgeGlb(visibleBodies, meshes, assets, {
-      signal,
-      ...exportOptions,
-    });
+    glbBuffer = await prepareScene();
     signal.throwIfAborted();
   }
 
@@ -765,15 +834,26 @@ async function executeBridgeJob(params: {
     const header = new Uint8Array(4);
     new DataView(header.buffer).setUint32(0, jsonBytes.byteLength, false);
     const payload = new Blob([header, jsonBytes, glb], { type: 'application/octet-stream' });
-    return fetch(`${baseUrl}/jobs`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        ...bridgeAuthHeaders(token),
-      },
-      body: payload,
+    // Older bridges close the connection on oversized uploads before sending an HTTP response.
+    if (payload.size > 512 * 1024 * 1024)
+      throw new Error(
+        `Mallipaketti on ${Math.ceil(payload.size / (1024 * 1024))} MiB. GPU-palvelun raja on 512 MiB. Pienennä mallia tai tekstuureja ja yritä uudelleen.`,
+      );
+    return bridgeTransfer(
+      () =>
+        fetch(`${baseUrl}/jobs`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            ...bridgeAuthHeaders(token),
+          },
+          body: payload,
+          signal,
+        }),
+      'Renderöintityön lähetys GPU-palvelimelle epäonnistui.',
+      baseUrl,
       signal,
-    });
+    );
   };
 
   onProgress({
@@ -791,10 +871,7 @@ async function executeBridgeJob(params: {
         stage: 'preparing',
         message: 'Pakataan 3D-mallia ja materiaaleja GPU-kiihdyttimelle',
       });
-      glbBuffer = await exportBridgeGlb(visibleBodies, meshes, assets, {
-        signal,
-        ...exportOptions,
-      });
+      glbBuffer = await prepareScene();
       signal.throwIfAborted();
       startResp = await submitJob(glbBuffer);
     } else {
@@ -875,19 +952,31 @@ async function executeBridgeJob(params: {
       if (signal.aborted) return;
       signal.removeEventListener('abort', onAbort);
       events.close();
-      reject(new Error('Yhteys paikalliseen GPU-kiihdyttimeen katkesi.'));
+      void bridgeConnectionHelp(baseUrl).then((help) =>
+        reject(new Error(`GPU-renderöinnin seuranta katkesi. ${help}`)),
+      );
     };
   });
 
   signal.throwIfAborted();
   onProgress({ stage: 'encoding', message: 'Ladataan valmista tiedostoa selaimelle' });
-  const resultResp = await fetch(withBridgeToken(`${baseUrl}/jobs/${id}/result`, token), {
-    headers: bridgeAuthHeaders(token),
+  const { blob, mime } = await bridgeTransfer(
+    async () => {
+      const resultResp = await fetch(withBridgeToken(`${baseUrl}/jobs/${id}/result`, token), {
+        headers: bridgeAuthHeaders(token),
+        signal,
+      });
+      if (!resultResp.ok)
+        throw new Error(`Valmiin tiedoston nouto epäonnistui (HTTP ${resultResp.status}).`);
+      return {
+        blob: await resultResp.blob(),
+        mime: resultResp.headers.get('Content-Type') || 'application/octet-stream',
+      };
+    },
+    'Renderöinti valmistui, mutta tiedoston lataus GPU-palvelimelta epäonnistui.',
+    baseUrl,
     signal,
-  });
-  if (!resultResp.ok) throw new Error('Valmiin tiedoston nouto epäonnistui.');
-  const blob = await resultResp.blob();
-  const mime = resultResp.headers.get('Content-Type') || 'application/octet-stream';
+  );
   return { blob, filename: defaultFilename, mime, diagnostics: doneDiagnostics };
 }
 
