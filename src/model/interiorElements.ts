@@ -1,7 +1,9 @@
 import { makeBody, uid, type Body, type BodyGroup, type Project, type Vec3 } from './project';
 import { defaultAppearance, type Appearance } from './materials';
+import { decorPlan, decorPresets, isDecorKind, type DecorKind } from './interiorDecor';
 
 export type InteriorKind =
+  | DecorKind
   | 'sofa'
   | 'dining-table'
   | 'chair'
@@ -14,7 +16,13 @@ export type InteriorKind =
   | 'rug';
 
 export type InteriorCategory =
-  'Olohuone' | 'Ruokailu' | 'Makuuhuone' | 'Valaistus' | 'Keittiö & kylpy' | 'Sisustus';
+  | 'Olohuone'
+  | 'Ruokailu'
+  | 'Makuuhuone'
+  | 'Valaistus'
+  | 'Keittiö & kylpy'
+  | 'Sisustus'
+  | 'Työhuone';
 
 export type InteriorOptions = {
   kind: InteriorKind;
@@ -105,6 +113,7 @@ export const interiorCatalog: readonly InteriorPreset[] = [
     description: 'Matalanukkainen sisustusmatto huoneen ryhmittelyyn',
     defaults: { kind: 'rug', name: 'Matto', width: 2300, depth: 1600, height: 14 },
   },
+  ...decorPresets,
 ];
 
 export type InteriorPartRole =
@@ -118,10 +127,16 @@ export type InteriorPartRole =
   | 'shade'
   | 'light'
   | 'canvas'
-  | 'rug';
+  | 'rug'
+  | 'coffee'
+  | 'screen'
+  | 'paper';
 
 export type InteriorPart = {
   key: string;
+  styleKey?: string;
+  color?: string;
+  mesh?: Extract<Body['feature'], { type: 'mesh' }>;
   name: string;
   role: InteriorPartRole;
   size: Vec3;
@@ -161,6 +176,20 @@ function interiorRoleMaterial(role: InteriorPartRole): {
       return { color: '#e6e2da', material: 'paint', appearance: defaultAppearance('paint') };
     case 'soil':
       return { color: '#4d3b2c', material: 'matte', appearance: defaultAppearance('matte') };
+    case 'coffee':
+      return {
+        color: '#492c20',
+        material: 'paint',
+        appearance: { ...defaultAppearance('paint'), roughness: 0.21 },
+      };
+    case 'screen':
+      return {
+        color: '#233440',
+        material: 'paint',
+        appearance: { ...defaultAppearance('paint'), roughness: 0.29 },
+      };
+    case 'paper':
+      return { color: '#efe8d8', material: 'matte', appearance: defaultAppearance('matte') };
     case 'foliage':
       return { color: '#4a6b48', material: 'matte', appearance: defaultAppearance('matte') };
     case 'shade':
@@ -187,9 +216,15 @@ function interiorRoleMaterial(role: InteriorPartRole): {
 export function interiorPlan(o: InteriorOptions): InteriorPart[] {
   const { width: w, depth: d, height: h } = o;
   if (!o.name.trim()) throw new Error('Anna sisustuselementille nimi.');
-  if (![w, d, h, ...o.origin].every(Number.isFinite) || w < 10 || d < 10 || h < 4) {
+  if (
+    ![w, d, h, ...o.origin].every((v) => Number.isFinite(v) && Math.abs(v) <= 100_000) ||
+    w < 10 ||
+    d < 10 ||
+    h < 4
+  ) {
     throw new Error('Tarkista sisustuselementin mitat.');
   }
+  if (isDecorKind(o.kind)) return decorPlan(o.kind, o);
   const parts: InteriorPart[] = [];
   const add = (key: string, name: string, role: InteriorPartRole, size: Vec3, local: Vec3) => {
     if (size.some((v) => v < 1)) return;
@@ -546,13 +581,17 @@ export function interiorPlan(o: InteriorOptions): InteriorPart[] {
 export function interiorBodies(parts: InteriorPart[], groupId: string, preview = false): Body[] {
   return parts.map((p) => {
     const mat = interiorRoleMaterial(p.role);
+    const body = p.mesh
+      ? makeBody(1, 1, 1, p.origin, p.name)
+      : makeBody(...p.size, p.origin, p.name);
     return {
-      ...makeBody(...p.size, p.origin, p.name),
+      ...body,
+      ...(p.mesh && { feature: p.mesh, quantityBasis: undefined }),
       id: preview ? `interior-${p.key}` : uid(),
       groupId,
-      parametricRole: p.role,
+      parametricRole: p.styleKey ?? p.role,
       purpose: 'component' as const,
-      color: mat.color,
+      color: p.color ?? mat.color,
       material: mat.material,
       appearance: mat.appearance,
     };

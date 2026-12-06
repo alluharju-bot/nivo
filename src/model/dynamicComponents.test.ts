@@ -1,11 +1,42 @@
 import { describe, expect, it } from 'vitest';
-import { freshProject } from './project';
+import { bounds, freshProject, parseProject, type Vec3 } from './project';
+import { decorPresets } from './interiorDecor';
+import { meshClosure } from '../exchange/mesh';
 import { cabinetDefaults, insertCabinet } from './cabinet';
 import { doorDefaults, insertDoor } from './openings';
 import { insertInteriorElement, interiorCatalog } from './interiorElements';
 import { findParametricGroup, updateParametricGroup } from './dynamicComponents';
 
 describe('dynamic parametric components', () => {
+  it.each(decorPresets)(
+    'places, saves and resizes $name with its individual finishes',
+    (preset) => {
+      const origin: Vec3 = [-150, 300, 740];
+      const inserted = insertInteriorElement(freshProject(), {
+        ...preset.defaults,
+        orientation: 'y',
+        origin,
+      });
+      const saved = parseProject(JSON.stringify(inserted.project));
+      const members = saved.bodies.filter((b) => b.groupId === inserted.group.id);
+      const envelope = bounds(members);
+      const { width, depth, height } = preset.defaults;
+      for (const [axis, extent] of [depth, width, height].entries()) {
+        expect(envelope.min[axis]).toBeCloseTo(origin[axis], 3);
+        expect(envelope.max[axis]).toBeCloseTo(origin[axis] + extent, 3);
+      }
+      for (const { feature, name } of members) {
+        if (feature.type === 'mesh') {
+          expect(meshClosure(feature.vertices, feature.triangles).closed, name).toBe(true);
+        }
+      }
+      members[0].color = '#123456';
+      const resized = updateParametricGroup(saved, inserted.group.id, { width: width * 1.25 });
+      expect(bounds(resized.bodies).max[1]).toBeCloseTo(origin[1] + width * 1.25, 3);
+      expect(resized.bodies.map((b) => b.color)).toEqual(members.map((b) => b.color));
+    },
+  );
+
   it('resizes a cabinet while keeping 18 mm board thickness and preserving user colors', () => {
     const base = freshProject();
     const created = insertCabinet(base, {

@@ -146,7 +146,6 @@ import { insertCabinet } from './model/cabinet';
 import { OpeningBuilder } from './ui/OpeningBuilder';
 import { insertDoor, insertWindow, openingCutterBody } from './model/openings';
 import { InteriorLibraryDialog } from './ui/InteriorLibraryDialog';
-import { insertInteriorElement } from './model/interiorElements';
 import { DynamicComponentPanel } from './ui/DynamicComponentPanel';
 import { findParametricGroup, updateParametricGroup } from './model/dynamicComponents';
 import { useRenderJob } from './render/useRenderJob';
@@ -6905,7 +6904,7 @@ export default function App() {
       id: 'interior-library',
       label: 'Sisustuselementit (sohva, pöytä, valaisimet…)',
       group: 'Muodot',
-      keywords: 'sisustus huonekalu sohva pöytä tuoli sänky valaisin kasvi matto taulu hana allas',
+      keywords: 'sisustus huonekalu sohva pöytä tuoli sänky valaisin kasvi matto taulu hana allas kukka tulppaani maljakko tietokonenäyttö kahvikuppi mappi pokaali kirjapino piirustusrullat toimisto työtuoli sähköpöytä neuvottelupöytä akustiikkasermi',
       reason: editingBodyId ? 'Lopeta ensin osan muokkaus.' : undefined,
       run: () => {
         startCommandTool('select');
@@ -11943,12 +11942,11 @@ export default function App() {
           project={project}
           busy={busy}
           onClose={() => setInteriorOpen(false)}
-          onCreate={async (options) => {
-            const next = insertInteriorElement(project, options);
+          onCreate={async (next) => {
             if (
               !(await editor.transact(
                 next.project,
-                `${options.name}: sisustuselementti lisätty (${next.bodies.length} osaa).`,
+                `${next.group.name}: sisustuselementti lisätty (${next.bodies.length} osaa).`,
               ))
             )
               return false;

@@ -10496,8 +10496,32 @@ p {
   gap: 3px;
   font-size: 11px;
 }
+.interior-collections {
+  display: flex;
+  gap: 8px;
+  padding: 8px 18px;
+}
+.interior-collections button[aria-pressed='true'] {
+  background: #e4eee6;
+  border-color: #527362;
+}
+.cabinet-dialog:has(.interior-collections) .cabinet-layout {
+  height: min(650px, calc(100dvh - 260px));
+  min-height: 120px;
+}
+.office-preview-status {
+  display: grid;
+  place-content: center;
+  gap: 12px;
+  color: #43554a;
+}
+.interior-dialog-actions {
+  display: flex;
+  gap: 8px;
+}
 .interior-preset-grid {
   display: grid;
+  flex: none;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   max-height: 190px;
@@ -10514,6 +10538,10 @@ p {
 }
 .interior-preset-grid button strong {
   font-size: 12px;
+}
+.interior-preset-grid button[aria-pressed='true'] {
+  border-color: #527362;
+  background: #e4eee6;
 }
 .interior-preset-grid button small {
   font-size: 10px;

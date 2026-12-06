@@ -1,0 +1,142 @@
+[
+  {
+    "id": "vector-chair",
+    "name": "VECTOR-työtuoli",
+    "category": "Tuolit",
+    "description": "Muotoiltu grafiitinharmaa verhoilu, pehmustetut käsinojat ja viisisakarainen jalusta.",
+    "author": "Innerscene"
+  },
+  {
+    "id": "standing-desk",
+    "name": "Sähköpöytä · puukansi",
+    "category": "Pöydät",
+    "description": "1 400 mm leveä puukansi, valkoinen T-jalusta ja painikeohjain.",
+    "author": "Grab3D"
+  },
+  {
+    "id": "white-standing-desk",
+    "name": "Sähköpöytä · valkoinen kansi",
+    "category": "Pöydät",
+    "description": "Pyöristetty kansi, mustat teleskooppijalat ja kaapelikouru.",
+    "author": "Mint"
+  },
+  {
+    "id": "meeting-table",
+    "name": "Ovaali neuvottelupöytä",
+    "category": "Pöydät",
+    "description": "2 400 mm pitkä puukansi, kaksi pilarijalkaa ja kaapeliläpivienti.",
+    "author": "Grab3D"
+  },
+  {
+    "id": "conference-chair",
+    "name": "Neuvottelutuoli",
+    "category": "Tuolit",
+    "description": "Verhoiltu istuin, avoimet käsinojat ja pyörällinen jalusta.",
+    "author": "Grab3D"
+  },
+  {
+    "id": "armchair",
+    "name": "Vieraan nojatuoli",
+    "category": "Tuolit",
+    "description": "Pyöristetty verhoiltu nojatuoli keskusteluryhmään.",
+    "author": "Grab3D"
+  },
+  {
+    "id": "office-divider",
+    "name": "Akustiikkasermi",
+    "category": "Tilanjako ja säilytys",
+    "description": "Kolme pehmustettua paneelia vapaasti seisovassa kehyksessä.",
+    "author": "Grab3D"
+  },
+  {
+    "id": "drawer-unit",
+    "name": "Siirrettävä laatikosto",
+    "category": "Tilanjako ja säilytys",
+    "description": "Kolme laatikkoa, puukansi ja pienet pyörät.",
+    "author": "Grab3D"
+  },
+  {
+    "id": "filing-cabinet",
+    "name": "Arkistokaappi",
+    "category": "Tilanjako ja säilytys",
+    "description": "Korkea riippukansiokaappi, jossa yksi laatikko on auki.",
+    "author": "Grab3D"
+  },
+  {
+    "id": "binder-shelf",
+    "name": "Mappihylly",
+    "category": "Tilanjako ja säilytys",
+    "description": "Avohylly, jossa on kuusi lokeroa ja värilliset mapit.",
+    "author": "Grab3D"
+  },
+  {
+    "id": "loungeSofa",
+    "name": "Vierassohva",
+    "category": "Tuolit",
+    "description": "Kahden hengen sohva vierailijoiden istuinryhmään.",
+    "author": "Kenney"
+  },
+  {
+    "id": "tableCoffee",
+    "name": "Sohvapöytä",
+    "category": "Pöydät",
+    "description": "Matala pöytä nojatuolien ja sohvan väliin.",
+    "author": "Kenney"
+  },
+  {
+    "id": "pottedPlant",
+    "name": "Viherkasvi",
+    "category": "Sisustustuotteet",
+    "description": "Lattialle sijoitettava lehtevä ruukkukasvi.",
+    "author": "Kenney"
+  },
+  {
+    "id": "plantSmall1",
+    "name": "Pöytäkasvi",
+    "category": "Sisustustuotteet",
+    "description": "Pieni ruukkukasvi työpöydälle tai hyllyyn.",
+    "author": "Kenney"
+  },
+  {
+    "id": "lampRoundFloor",
+    "name": "Lukuvalaisin",
+    "category": "Sisustustuotteet",
+    "description": "Lattiavalaisin vierasryhmän viereen.",
+    "author": "Kenney"
+  },
+  {
+    "id": "coatRackStanding",
+    "name": "Pystynaulakko",
+    "category": "Sisustustuotteet",
+    "description": "Vapaasti seisova naulakko huoneen sisäänkäynnille.",
+    "author": "Kenney"
+  },
+  {
+    "id": "laptop",
+    "name": "Kannettava tietokone",
+    "category": "Työpiste",
+    "description": "Avoin kannettava tietokone.",
+    "author": "Kenney"
+  },
+  {
+    "id": "computerKeyboard",
+    "name": "Näppäimistö",
+    "category": "Työpiste",
+    "description": "Erillinen näppäimistö työpisteelle.",
+    "author": "Kenney"
+  },
+  {
+    "id": "computerMouse",
+    "name": "Hiiri",
+    "category": "Työpiste",
+    "description": "Pöytänäytön ja näppäimistön pariksi.",
+    "author": "Kenney"
+  },
+  {
+    "id": "kitchenCoffeeMachine",
+    "name": "Kahvinkeitin",
+    "category": "Sisustustuotteet",
+    "description": "Kahvinkeitin huoneen tarjoilutasolle.",
+    "author": "Kenney"
+  }
+]
