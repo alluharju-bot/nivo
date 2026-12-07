@@ -20,6 +20,8 @@ import { createOpeningPreview } from './openingPreview';
 import { installKnife } from './knife';
 import { captureModelView, modelCaptureScale, type CaptureFormat } from './capture';
 import { createGuideAnnotation } from './guideAnnotation';
+import type { PreviewAnnotationColor } from '../model/annotationStyle';
+import { previewDimensionColor } from './dimensionAppearance';
 import { installTextureEditing } from './textureEditing';
 import { bodyDisplayMode, bodyGhostOpacity } from '../model/display';
 import { sampleBezier, throughPoints } from '../model/bezier';
@@ -72,6 +74,7 @@ import { createTriangleIndex } from './triangleIndex';
 import { createRenderer, watchGraphicsContext, contextLostMessage } from './graphicsContext';
 export type { Tool, CameraCommand } from './types';
 interface SceneApi {
+  previewAnnotationColor: PreviewAnnotationColor;
   animationCamera: AnimationCameraBridge;
   lens: () => void;
   light: () => void;
@@ -2085,6 +2088,10 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       knife.sync();
     },
     dimensionDisplay: render,
+    previewAnnotationColor(kind, id, field, color) {
+      if (kind === 'dimensions') previewDimensionColor(container, id, field, color);
+      else if (guideAnnotations.get(id)?.previewColor(field, color)) render();
+    },
     markupDisplay: updateMarkups,
     preview: () => {
       preview();
@@ -2170,6 +2177,7 @@ export function Viewport(props: Props) {
       setError('');
       api.current = makeScene(host.current!, () => latest.current);
       latest.current.onCaptureReady?.(api.current.capture);
+      latest.current.onAnnotationColorReady?.(api.current.previewAnnotationColor);
       latest.current.onAnimationCameraReady?.(api.current.animationCamera);
       if (generation && latest.current.meshes.length) api.current.command({ id: 0, type: 'fit' });
       const canvas = host.current!.querySelector('canvas')!;
@@ -2188,6 +2196,7 @@ export function Viewport(props: Props) {
     }
     return () => {
       latest.current.onCaptureReady?.(undefined);
+      latest.current.onAnnotationColorReady?.(undefined);
       latest.current.onAnimationCameraReady?.(undefined);
       unwatch?.();
       api.current?.dispose();

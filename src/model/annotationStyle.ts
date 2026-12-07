@@ -24,6 +24,13 @@ export type AnnotationPatch = z.infer<
 >;
 export const dimensionLineStyleSchema = z.enum(['drafting', 'solid']);
 export type DimensionLineStyle = z.infer<typeof dimensionLineStyleSchema>;
+export type AnnotationColorField = 'lineColor' | 'labelColor';
+export type PreviewAnnotationColor = (
+  kind: 'dimensions' | 'guides',
+  id: string,
+  field: AnnotationColorField,
+  color?: string,
+) => void;
 
 export function labelInk(background: string) {
   const [r, g, b] = [1, 3, 5].map((i) => {

@@ -72,7 +72,11 @@ import { areaText, areaUnion, markupName } from './model/markups';
 import type { Markup, Project } from './model/project';
 import type { MeasureMode } from './ui/ToolRail';
 import { AnnotationProperties } from './ui/AnnotationProperties';
-import { annotationText, type AnnotationPatch } from './model/annotationStyle';
+import {
+  annotationText,
+  type AnnotationPatch,
+  type PreviewAnnotationColor,
+} from './model/annotationStyle';
 import { singleOpening, type OpeningPattern } from './model/openingPattern';
 import { OpeningPatternFields } from './ui/OpeningPatternFields';
 import { profileCorners } from './model/profileCorners';
@@ -910,6 +914,7 @@ export default function App() {
   const [captureFormat, setCaptureFormat] = useState<CaptureFormat>('screen');
   const [modelFov, setModelFov] = useState(defaultModelFov);
   const captureModel = useRef<((format?: CaptureFormat) => Promise<Blob>) | undefined>(undefined);
+  const previewAnnotationColor = useRef<PreviewAnnotationColor>(undefined);
   const [capturingModel, setCapturingModel] = useState(false);
   const saveModelImage = async () => {
     if (!captureModel.current || capturingModel || busy) return;
@@ -8480,6 +8485,9 @@ export default function App() {
             )}
             <Viewport
               modelFov={modelFov}
+              onAnnotationColorReady={(preview) => {
+                previewAnnotationColor.current = preview;
+              }}
               onAnimationCameraReady={(bridge) => {
                 animation.cameraBridge.current = bridge;
               }}
@@ -10629,6 +10637,14 @@ export default function App() {
                   </div>
                   <AnnotationProperties
                     annotation={(selectedDimension ?? selectedGuide)!}
+                    onPreviewColor={(field, color) =>
+                      previewAnnotationColor.current?.(
+                        selectedDimension ? 'dimensions' : 'guides',
+                        (selectedDimension ?? selectedGuide)!.id,
+                        field,
+                        color,
+                      )
+                    }
                     modelAppearance
                     rotatable={!!selectedDimension}
                     value={

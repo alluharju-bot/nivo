@@ -3,6 +3,7 @@ import type { WearBrush } from './wearBrush';
 import type { Markup, AreaMarkup, NoteMarkup } from '../model/project';
 import type { GuideEndpoint } from '../model/guideEditing';
 import type { ColorPreview } from '../model/colorPreview';
+import type { PreviewAnnotationColor } from '../model/annotationStyle';
 import type { ModelDisplay } from '../model/display';
 import type { Section } from '../model/sections';
 import type { PickCandidate } from '../ui/OverlapPicker';
@@ -83,6 +84,7 @@ export type Gesture =
     }
   | { type: 'pen'; point: Vec3; close?: boolean };
 export interface ViewportProps {
+  onAnnotationColorReady?: (preview?: PreviewAnnotationColor) => void;
   modelFov?: number;
   onAnimationCameraReady?: (
     bridge?: import('../model/cameraAnimation').AnimationCameraBridge,

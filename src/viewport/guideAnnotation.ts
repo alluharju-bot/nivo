@@ -4,10 +4,10 @@ import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import type { Body, Guide } from '../model/project';
 import { guidePoints, guideMeasurement } from '../model/guides';
-import { annotationText, labelInk } from '../model/annotationStyle';
+import { annotationText, labelInk, type AnnotationColorField } from '../model/annotationStyle';
 import { formatLength } from '../model/units';
 import { disposeMaterial } from '../render/materials';
-import { pointMarker } from './pointMarker';
+import { pointMarker, recolorPointMarker } from './pointMarker';
 
 /** Retain DOM nodes, marker textures and GPU programs throughout a measurement drag. */
 export function createGuideAnnotation(container: HTMLDivElement, parent: Group) {
@@ -23,8 +23,31 @@ export function createGuideAnnotation(container: HTMLDivElement, parent: Group) 
   });
   let markers: ReturnType<typeof pointMarker>[] = [];
   let previous: { guide: Guide; bodies: Body[]; selected: boolean; xray: boolean } | undefined;
+  const draft: Partial<Record<AnnotationColorField, string>> = {};
+  const lineColor = (guide: Guide, selected: boolean) =>
+    draft.lineColor ?? guide.lineColor ?? (selected ? '#df741f' : '#487b91');
+  const updateLabelColor = (guide: Guide) => {
+    const color = draft.labelColor ?? guide.labelColor;
+    element.style.backgroundColor = color ?? '';
+    element.style.color = color ? labelInk(color) : '';
+  };
   return {
     label,
+    previewColor(field: AnnotationColorField, color?: string) {
+      if (!previous || draft[field] === color) return false;
+      draft[field] = color;
+      if (field === 'labelColor') {
+        updateLabelColor(previous.guide);
+        return false;
+      }
+      const shade = lineColor(previous.guide, previous.selected);
+      for (const { material } of lines) {
+        material.color.set(shade);
+        material.userData.originalColor = material.color.getHex();
+      }
+      for (const marker of markers) recolorPointMarker(marker, shade);
+      return true;
+    },
     update(guide: Guide, bodies: Body[], selected: boolean, xray: boolean) {
       if (
         previous?.guide === guide &&
@@ -38,7 +61,7 @@ export function createGuideAnnotation(container: HTMLDivElement, parent: Group) 
       if (!points || !measurement) return false;
       const vectors = points.map((p) => new Vector3(...p));
       const measured = measurement.map((p) => new Vector3(...p));
-      const color = guide.lineColor ?? (selected ? '#df741f' : '#487b91');
+      const color = lineColor(guide, selected);
       if (
         !previous ||
         previous.selected !== selected ||
@@ -110,8 +133,7 @@ export function createGuideAnnotation(container: HTMLDivElement, parent: Group) 
       );
       setLine(2, isGuide && guide.offset ? measured : undefined, false, 1.5);
       const value = measured[0].distanceTo(measured[1]);
-      element.style.backgroundColor = guide.labelColor ?? '';
-      element.style.color = guide.labelColor ? labelInk(guide.labelColor) : '';
+      updateLabelColor(guide);
       element.style.borderRadius =
         guide.labelShape === 'pill' ? '999px' : guide.labelShape === 'square' ? '0px' : '';
       element.dataset.xray = String(xray);

@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import { formatLength } from '../model/units';
-import type { AnnotationPatch } from '../model/annotationStyle';
+import type { AnnotationColorField, AnnotationPatch } from '../model/annotationStyle';
+import { MarkupColor } from './MarkupColor';
 
 export function AnnotationProperties({
   annotation,
   value,
   busy,
   onChange,
+  onPreviewColor,
   onDelete,
   focusKey = 0,
   rotatable = false,
@@ -17,6 +19,7 @@ export function AnnotationProperties({
   value: number | null;
   busy: boolean;
   onChange: (patch: AnnotationPatch) => void;
+  onPreviewColor?: (field: AnnotationColorField, color?: string) => void;
   onDelete: () => void;
   focusKey?: number;
   rotatable?: boolean;
@@ -111,10 +114,13 @@ export function AnnotationProperties({
           <legend>Viivan ja numerolaatikon ulkoasu</legend>
           <label>
             Viivan väri
-            <input
-              type="color"
+            <MarkupColor
+              key={`${rotatable}:${annotation.id}:line`}
+              label="Viivan väri"
               value={annotation.lineColor ?? (rotatable ? '#375c64' : '#487b91')}
-              onChange={(e) => onChange({ lineColor: e.target.value })}
+              disabled={busy}
+              onPreview={(color) => onPreviewColor?.('lineColor', color)}
+              onCommit={(lineColor) => onChange({ lineColor })}
             />
           </label>
           <label>
@@ -136,10 +142,13 @@ export function AnnotationProperties({
           </label>
           <label>
             Numerolaatikon väri
-            <input
-              type="color"
+            <MarkupColor
+              key={`${rotatable}:${annotation.id}:label`}
+              label="Numerolaatikon väri"
               value={annotation.labelColor ?? (rotatable ? '#fbfcf5' : '#fbfdfb')}
-              onChange={(e) => onChange({ labelColor: e.target.value })}
+              disabled={busy}
+              onPreview={(color) => onPreviewColor?.('labelColor', color)}
+              onCommit={(labelColor) => onChange({ labelColor })}
             />
           </label>
           <label>

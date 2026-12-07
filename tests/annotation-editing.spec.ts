@@ -409,6 +409,56 @@ test('measurement text accepts cancel and reset, and hiding retains an unfinishe
   expect(saved.bodies).toEqual(original.bodies);
 });
 
+test('dimension and guide colour drags preview without project edits and commit one undo step', async ({
+  page,
+}) => {
+  const original = await setup(page);
+  for (const [tab, row, field, target, css] of [
+    [
+      'Mitat',
+      'dimension-row-points',
+      'Viivan väri',
+      '[data-dimension="points"] .dimension-line',
+      'stroke',
+    ],
+    [
+      'Viivat',
+      'guide-row-guide',
+      'Numerolaatikon väri',
+      '.guide-label[data-guide-id="guide"]',
+      'background-color',
+    ],
+  ] as const) {
+    await browserTab(page, tab);
+    await page.getByTestId(row).getByRole('button').first().click();
+    const picker = page.getByLabel(field, { exact: true });
+    const drag = () =>
+      picker.evaluate((node: HTMLInputElement) => {
+        for (let i = 0; i < 100; i++) {
+          node.value = '#' + (0x112200 + i).toString(16);
+          node.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+    await drag();
+    await expect(page.locator(target)).toHaveCSS(css, 'rgb(17, 34, 99)');
+    const during = await save(page);
+    expect(during.dimensions).toEqual(original.dimensions);
+    expect(during.guides).toEqual(original.guides);
+    await page.keyboard.press('Escape');
+    await expect(page.locator(target)).not.toHaveCSS(css, 'rgb(17, 34, 99)');
+    await drag();
+    await picker.dispatchEvent('change');
+    await expect(page.locator(target)).toHaveCSS(css, 'rgb(17, 34, 99)');
+    const after = await save(page);
+    if (tab === 'Mitat') expect(after.dimensions[1].lineColor).toBe('#112263');
+    else expect(after.guides[0].labelColor).toBe('#112263');
+    await headerAction(page, 'Peru');
+    const restored = await save(page);
+    expect(restored.dimensions).toEqual(original.dimensions);
+    expect(restored.guides).toEqual(original.guides);
+  }
+});
+
 test('model annotation appearance persists and is rendered in the A3 PNG', async ({
   page,
 }, info) => {

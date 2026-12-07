@@ -6749,6 +6749,16 @@ p {
 .model-dimensions .is-hovered text {
   fill: #a34606;
 }
+/* The picker preview temporarily takes precedence over saved inline colours. */
+.model-dimensions .preview-line-color :is(.dimension-line, .dimension-extension) {
+  stroke: var(--preview-line) !important;
+}
+.model-dimensions .preview-label-color rect {
+  fill: var(--preview-label) !important;
+}
+.model-dimensions .preview-label-color text {
+  fill: var(--preview-ink) !important;
+}
 .dimension-list > .selected,
 .guide-list > .selected {
   background: #fff0dd;
