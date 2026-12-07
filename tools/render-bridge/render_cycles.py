@@ -505,6 +505,24 @@ def setup_lights_and_floor(scene, lighting):
         d = Vector(sun['direction'])
         orient_light(lo, d * 10.0, (0.0, 0.0, 0.0))
 
+    for idx, point in enumerate(lighting.get('pointLights', [])):
+        ld = bpy.data.lights.new(name=f'NivoPoint_{idx}', type='POINT')
+        ld.color = hex_to_linear_rgb(point['color'])
+        # Isotropic radiant intensity per steradian -> total power in watts.
+        ld.energy = float(point['intensity']) * 4.0 * math.pi
+        ld.shadow_soft_size = 0.0
+        lo = bpy.data.objects.new(name=ld.name, object_data=ld)
+        lo.location = Vector(point['position'])
+        lo.visible_camera = False
+        scene.collection.objects.link(lo)
+
+        if point.get('bodyId'):
+            created_lights[ld.name] = {
+                'object': lo,
+                'basePos': lo.location.copy(),
+                'bodyId': point['bodyId'],
+            }
+
     # 3. Part spotlights
     for idx, spot in enumerate(lighting.get('spotLights', [])):
         if float(spot.get('intensity', 0)) <= 0:
@@ -1012,6 +1030,8 @@ def run_job(job_dir):
         light_mats = fr.get('lightMatrices') or {}
         for lid, linfo in dynamic_lights.items():
             bid = linfo.get('bodyId')
+            if 'baseDir' not in linfo and bid not in light_mats:
+                linfo['object'].location = linfo['basePos']
             if bid and bid in light_mats:
                 # 4x4 column-major matrix from Three.js (translation in mm -> m)
                 m = light_mats[bid]
@@ -1022,6 +1042,9 @@ def run_job(job_dir):
                     (m[3], m[7], m[11], m[15]),
                 ))
                 wpos = mat @ linfo['basePos']
+                if 'baseDir' not in linfo:
+                    linfo['object'].location = wpos
+                    continue
                 rot3 = mat.to_3x3()
                 wdir = (rot3 @ linfo['baseDir']).normalized()
                 wup = (rot3 @ linfo['baseUp']).normalized() if linfo.get('baseUp') is not None else None

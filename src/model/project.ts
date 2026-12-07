@@ -33,7 +33,17 @@ const coordinate = z.number().finite().min(-100_000).max(100_000);
 const id = z.string().min(1).max(100);
 // Project validation guard, not a promise of interactive rendering capacity.
 export const MAX_PROJECT_BODIES = 10_000;
+export const MAX_RENDER_POINT_LIGHTS = 16;
 export const pointSchema = z.tuple([coordinate, coordinate, coordinate]);
+const renderPointLightSchema = z.object({
+  id,
+  fixtureId: id.optional(),
+  // World millimetres for free lights, fixture-local millimetres for attached lights.
+  position: pointSchema,
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  power: z.number().finite().min(0).max(4),
+});
+export type RenderPointLight = z.infer<typeof renderPointLightSchema>;
 const rectangleFeature = z.object({
   type: z.literal('rectangle-extrusion'),
   width: length,
@@ -541,6 +551,7 @@ export const projectSchema = z
             environmentPower: z.number().finite().min(0).max(4).optional(),
             ground: z.boolean().optional(),
             studioSoftness: z.number().finite().min(0.1).max(3).optional(),
+            pointLights: z.array(renderPointLightSchema).max(MAX_RENDER_POINT_LIGHTS).optional(),
             look: z.enum(['standard', 'filmic', 'soft', 'dream', 'mist']).optional(),
             lookStrength: z.number().finite().min(0).max(1).optional(),
             sun: z
@@ -576,6 +587,7 @@ export const projectSchema = z
       p.referenceImages ?? [],
       p.partTypes ?? [],
       p.renderViews ?? [],
+      p.settings.render?.pointLights ?? [],
       p.distributions ?? [],
       p.motions ?? [],
     ]) {

@@ -1,21 +1,77 @@
-import { useRef, type PointerEvent } from 'react';
+import { useRef, useState, type PointerEvent } from 'react';
+import {
+  bounds,
+  MAX_RENDER_POINT_LIGHTS,
+  uid,
+  type Body,
+  type RenderPointLight,
+  type Vec3,
+} from '../model/project';
 import { Sun, Moon, LampDesk, Sunrise } from 'lucide-react';
+import { Vector3 } from 'three';
+import { anchorFrame } from '../model/motion';
 import { lightingPresets, sunDefaults } from './lighting';
 import type { RenderSettings } from './scene';
 
 type Props = {
+  bodies: Body[];
   settings: RenderSettings;
   busy: boolean;
   onPreview: (settings: RenderSettings) => void;
   onCommit: (settings?: RenderSettings) => void;
 };
 
-export function LightingPanel({ settings, busy, onPreview, onCommit }: Props) {
+export function LightingPanel({ bodies, settings, busy, onPreview, onCommit }: Props) {
   const sun = settings.sun ?? sunDefaults;
   const rotating = useRef(false);
   const patch = (value: Partial<RenderSettings>) => onPreview({ ...settings, ...value });
   const patchSun = (value: Partial<typeof sun>) => patch({ sun: { ...sun, ...value } });
   const commit = (value: Partial<RenderSettings>) => onCommit({ ...settings, ...value });
+  const points = settings.pointLights ?? [];
+  const [selectedPointId, selectPoint] = useState('');
+  const point = points.find((item) => item.id === selectedPointId) ?? points[0];
+  const changePoint = (value: Partial<RenderPointLight>, save = false) => {
+    const pointLights = points.map((item) => (item.id === point.id ? { ...item, ...value } : item));
+    if (save) commit({ pointLights });
+    else patch({ pointLights });
+  };
+  const modelCenter = () => {
+    const { min, max } = bounds(bodies);
+    return min.map((v, i) =>
+      Math.max(-100000, Math.min(100000, Math.round((v + max[i]) / 2))),
+    ) as Vec3;
+  };
+  const addPoint = () => {
+    const light = { id: uid(), position: modelCenter(), power: 0.3, color: '#ffe2bb' };
+    selectPoint(light.id);
+    commit({ pointLights: [...points, light] });
+  };
+  const fixture = point?.fixtureId ? bodies.find((body) => body.id === point.fixtureId) : undefined;
+  const setFixture = (fixtureId: string) => {
+    const next = bodies.find((body) => body.id === fixtureId);
+    let position: Vec3;
+    if (next) {
+      // Start just outside the underside so a solid lamp housing cannot swallow the source.
+      const { width, depth } = next.feature;
+      position = new Vector3(...next.origin)
+        .add(new Vector3(width / 2, depth / 2, -5))
+        .applyMatrix4(anchorFrame(next).invert())
+        .toArray();
+    } else {
+      position = fixture
+        ? new Vector3(...point.position).applyMatrix4(anchorFrame(fixture)).toArray()
+        : modelCenter();
+    }
+    changePoint(
+      {
+        fixtureId: next?.id,
+        position: position.map((v) =>
+          Math.max(-100000, Math.min(100000, Math.round(v * 100) / 100)),
+        ) as Vec3,
+      },
+      true,
+    );
+  };
   const direction = (event: PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const x = event.clientX - rect.x - rect.width / 2,
@@ -94,6 +150,121 @@ export function LightingPanel({ settings, busy, onPreview, onCommit }: Props) {
         settings.exposure.toFixed(2),
         (exposure) => patch({ exposure }),
       )}
+      <section className="point-controls" aria-label="Pistevalot">
+        <div className="lighting-toggle">
+          <strong>Pistevalot</strong>
+          <button
+            type="button"
+            disabled={busy || points.length >= MAX_RENDER_POINT_LIGHTS}
+            onClick={addPoint}
+          >
+            Lisää pistevalo
+          </button>
+        </div>
+        {point && (
+          <>
+            <div className="lighting-toggle">
+              <select
+                aria-label="Muokattava pistevalo"
+                value={point.id}
+                onChange={(e) => selectPoint(e.target.value)}
+              >
+                {points.map((item, index) => (
+                  <option key={item.id} value={item.id}>
+                    Pistevalo {index + 1}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-label="Poista pistevalo"
+                disabled={busy}
+                onClick={() =>
+                  commit({ pointLights: points.filter((item) => item.id !== point.id) })
+                }
+              >
+                Poista
+              </button>
+            </div>
+            <label>
+              Valaisimen runko
+              <select
+                aria-label="Valaisimen runko"
+                value={point.fixtureId ?? ''}
+                disabled={busy}
+                onChange={(e) => setFixture(e.target.value)}
+              >
+                <option value="">Ei runkoa</option>
+                {point.fixtureId && !fixture && (
+                  <option value={point.fixtureId} disabled>
+                    Runko puuttuu tai on piilossa
+                  </option>
+                )}
+                {bodies.map((body) => (
+                  <option key={body.id} value={body.id}>
+                    {body.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {point.fixtureId && <small>Sijainti rungon omassa koordinaatistossa</small>}
+            <div className="point-position">
+              {['X', 'Y', 'Z'].map((axis, i) => (
+                <label key={axis}>
+                  {axis} (mm)
+                  <input
+                    key={`${point.id}:${point.position[i]}`}
+                    type="number"
+                    step="any"
+                    min={-100000}
+                    max={100000}
+                    aria-label={`Pistevalon ${axis} (mm)`}
+                    defaultValue={point.position[i]}
+                    disabled={busy}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') e.currentTarget.value = String(point.position[i]);
+                      if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                    }}
+                    onBlur={(e) => {
+                      const n = e.currentTarget.valueAsNumber;
+                      if (!Number.isFinite(n) || !e.currentTarget.validity.valid) {
+                        e.currentTarget.value = String(point.position[i]);
+                      } else if (n !== point.position[i]) {
+                        const position: Vec3 = [...point.position];
+                        position[i] = n;
+                        changePoint({ position }, true);
+                      }
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+            {range(
+              'Pistevalon voimakkuus',
+              point.power,
+              0,
+              4,
+              0.01,
+              `${Math.round(point.power * 100)} %`,
+              (power) => changePoint({ power }),
+            )}
+            <label className="lighting-color">
+              <span>Pistevalon väri</span>
+              <input
+                type="color"
+                value={point.color}
+                disabled={busy}
+                onChange={(e) => changePoint({ color: e.target.value })}
+                onBlur={() => onCommit()}
+              />
+            </label>
+          </>
+        )}
+        <p className="lighting-help">
+          Pistevalo valaisee joka suuntaan ja on kuvassa näkymätön. Voit valita mallista valaisimen
+          rungon, jolloin valo seuraa kappaletta.
+        </p>
+      </section>
       <section className="sun-controls">
         <label className="lighting-toggle">
           <span>

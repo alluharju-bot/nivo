@@ -327,7 +327,34 @@ describe('local GPU render bridge payload', () => {
       [ledBody.id, boxMesh(ledBody.id, 1200, 20, 10)],
       [spotFaceBody.id, boxMesh(spotFaceBody.id, 600, 600, 20)],
     ]);
-    const lighting = buildBridgeLighting([ledBody, spotFaceBody], meshesById, renderDefaults);
+    const project = parseProject(readFileSync('public/examples/kamerakierros.nivo', 'utf8'));
+    expect(
+      buildBridgeLighting([], new Map(), project.settings.render ?? renderDefaults).pointLights,
+    ).toEqual([]);
+    project.settings.render = {
+      ...renderDefaults,
+      pointLights: [
+        { id: 'sauna', position: [1100, -250, 1500], power: 0.3, color: '#ffe2bb' },
+        { id: 'off', position: [0, 0, 0], power: 0, color: '#ffffff' },
+        {
+          id: 'attached',
+          fixtureId: ledBody.id,
+          position: [600, 10, -5],
+          power: 1,
+          color: '#ffffff',
+        },
+      ],
+    };
+    const saved = parseProject(JSON.stringify(project));
+    const lighting = buildBridgeLighting(
+      [ledBody, spotFaceBody],
+      meshesById,
+      saved.settings.render!,
+    );
+    expect(lighting.pointLights).toEqual([
+      { position: [1.1, -0.25, 1.5], intensity: 0.3, color: '#ffe2bb' },
+      { bodyId: ledBody.id, position: [0.6, 0.01, 1.995], intensity: 1, color: '#ffffff' },
+    ]);
     expect(lighting.areaLights).toHaveLength(2);
     expect(lighting.areaLights[0].shape).toBe('RECTANGLE');
     expect(lighting.areaLights[0].bodyId).toBe('led-strip-1');

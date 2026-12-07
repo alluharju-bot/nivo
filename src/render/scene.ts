@@ -11,7 +11,13 @@ import {
   studioOffsets,
 } from './lighting';
 import type { ColorPreview } from '../model/colorPreview';
-import { createPartLights, createTraceLights, previewLightLimit } from './lights';
+import {
+  createPartLights,
+  createTraceLights,
+  previewLightLimit,
+  resolvePointLights,
+  syncPointLights,
+} from './lights';
 import { progressiveRenderer, type TraceStatus } from './progressive';
 import { prepareWithin } from './tracePreparation';
 import { imageLook } from './imageLook';
@@ -188,7 +194,9 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       canvas.dataset.environment = 'neutral-fallback';
     });
   const lights = new THREE.Group();
-  scene.add(lights);
+  const pointLights = new THREE.Group();
+  let pointShadowSlots = previewLightLimit;
+  scene.add(lights, pointLights);
   const labels = new THREE.Group();
   scene.add(labels);
   const navigation = installCameraNavigation(controls, canvas, () => model.children);
@@ -402,6 +410,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       surfaceShadows += count;
       surfaceParts++;
     }
+    pointShadowSlots = previewLightLimit - surfaceShadows;
     canvas.dataset.surfaceLights = String(areaLights.length);
     canvas.dataset.previewSurfaceLights = String(surfaceParts);
     canvas.dataset.spotLights = String(shadowSpots);
@@ -527,6 +536,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       renderer.shadowMap.needsUpdate = true;
     }
     floor.visible = ground;
+    const resolvedPoints = resolvePointLights(settings.pointLights ?? [], current().bodies);
     const lighting = JSON.stringify([
       settings.environment,
       settings.environmentPower,
@@ -535,9 +545,12 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       settings.lightElevation,
       settings.studioSoftness,
       settings.sun,
+      resolvedPoints,
+      pointShadowSlots,
     ]);
     if (lighting !== previousLighting) {
       previousLighting = lighting;
+      syncPointLights(pointLights, resolvedPoints, pointShadowSlots);
       renderer.shadowMap.needsUpdate = true;
       progressive.lighting();
       // Only a background change also recolors the floor material. Sun and
@@ -562,6 +575,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       environmentPower: settings.environmentPower ?? 1,
       softness: settings.studioSoftness ?? 1,
       sun: settings.sun ?? null,
+      pointLights: settings.pointLights ?? [],
       sunDirection: sunLighting.preview.position.clone().sub(center).normalize().toArray(),
       look: settings.look ?? 'standard',
       lookStrength: settings.lookStrength ?? 0.5,
@@ -651,7 +665,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       animationFocalLength = view?.focalLength;
       controls.enabled = false;
       let geometryChanged = false;
-      for (const object of [...model.children, ...lights.children]) {
+      for (const object of [...model.children, ...lights.children, ...pointLights.children]) {
         const id = object.userData.bodyId;
         if (!id) continue;
         const matrix = matrices.get(id) ?? identity;
@@ -824,6 +838,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       floor.geometry.dispose();
       floor.material.dispose();
       key.shadow.dispose();
+      syncPointLights(pointLights, [], 0);
       sunLighting.dispose();
       env.dispose();
       studioEnvironment?.dispose();

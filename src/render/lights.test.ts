@@ -1,11 +1,91 @@
 import { expect, it } from 'vitest';
 import * as THREE from 'three';
-import { createPartLights, createTraceLights, emitterFrame, omitPreviewLights } from './lights';
+import {
+  createPartLights,
+  createTraceLights,
+  emitterFrame,
+  omitPreviewLights,
+  resolvePointLights,
+  syncPointLights,
+} from './lights';
 import { captureRenderScene } from './snapshot';
 import { defaultAppearance } from '../model/materials';
-import { makeBody } from '../model/project';
+import { makeBody, type RenderPointLight } from '../model/project';
 import { textureFrameMatrix } from './materials';
 import { changeEmission } from '../model/emission';
+
+it('keeps fill points geometry-free in both image modes and updates them independently', () => {
+  const scene = new THREE.Scene();
+  const group = new THREE.Group();
+  scene.add(group);
+  const fill: RenderPointLight = {
+    id: 'fill',
+    position: [10, -20, 1800],
+    color: '#ffe2bb',
+    power: 0.3,
+  };
+  const other = { ...fill, id: 'other' };
+  syncPointLights(group, [fill, other], 1);
+  for (const mode of ['trace', 'raster'] as const) {
+    const snapshot = captureRenderScene(
+      scene,
+      new THREE.PerspectiveCamera(),
+      1,
+      1,
+      undefined,
+      undefined,
+      mode,
+    );
+    const lights = snapshot.scene.children[0].children.flatMap((mount) => mount.children);
+    expect(lights).toHaveLength(2);
+    expect(lights.every((item) => item instanceof THREE.PointLight && !item.children.length)).toBe(
+      true,
+    );
+    const light = lights[0] as THREE.PointLight;
+    expect(light.position.toArray()).toEqual(fill.position);
+    expect(light.color.getHexString()).toBe('ffe2bb');
+    expect(light.intensity / 1000 ** 2).toBeCloseTo(fill.power);
+    expect(light.castShadow).toBe(true);
+    expect((lights[1] as THREE.PointLight).castShadow).toBe(false);
+    snapshot.dispose();
+  }
+  const second = group.children[1];
+  syncPointLights(
+    group,
+    [
+      { ...fill, power: 0 },
+      { ...other, position: [3, 5, 7] },
+    ],
+    1,
+  );
+  expect(group.children).toEqual([second]);
+  expect(second.children[0].position.toArray()).toEqual([3, 5, 7]);
+  syncPointLights(group, [], 0);
+  expect(group.children).toHaveLength(0);
+});
+
+it('anchors a point to the fixture frame and omits the point when the fixture is absent', () => {
+  const body = makeBody(80, 80, 100, [100, 200, 300]);
+  body.textureFrame = {
+    offset: [10, 0, 0],
+    rotation: new THREE.Quaternion()
+      .setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2)
+      .toArray(),
+  };
+  const point: RenderPointLight = {
+    id: 'bulb',
+    fixtureId: body.id,
+    position: [20, 0, -5],
+    power: 1,
+    color: '#ffffff',
+  };
+  const group = new THREE.Group();
+  syncPointLights(group, resolvePointLights([point], [body]), 1);
+  const mount = group.children[0];
+  expect(mount.userData.bodyId).toBe(body.id);
+  expect(mount.children[0].position.toArray()).toEqual([110, 220, 295]);
+  expect(resolvePointLights([point], [])).toEqual([]);
+});
 
 it('uses the chosen free direction in preview and traced spotlights while retaining the emitting origin', () => {
   const body = changeEmission(

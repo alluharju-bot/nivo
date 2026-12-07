@@ -15,7 +15,7 @@ import {
 } from './animationRender';
 import { partEmitterGroups } from './faceMaterials';
 import { studioOffsets, sunDefaults, sunDirection } from './lighting';
-import { createTraceLights, spotEmitterFrame } from './lights';
+import { createTraceLights, resolvePointLights, spotEmitterFrame } from './lights';
 import { renderDefaults, type RenderSettings } from './scene';
 
 export const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:47291';
@@ -499,6 +499,14 @@ export function buildBridgeLighting(
     shadows: renderSettings.shadows ?? true,
     studioPanels,
     sun,
+    pointLights: resolvePointLights(renderSettings.pointLights ?? [], visibleBodies)
+      .filter((light) => light.power > 0)
+      .map((light) => ({
+        bodyId: light.fixtureId,
+        position: new THREE.Vector3(...light.position).multiplyScalar(0.001).toArray(),
+        color: light.color,
+        intensity: light.power,
+      })),
     spotLights,
     areaLights,
     analyticEmitterBodyIds,
@@ -532,6 +540,7 @@ export function buildLocalBridgeJobSpec(
   const lighting = buildBridgeLighting(visibleBodies, meshesById, renderSettings);
 
   const dynamicLightBodyIds = new Set([
+    ...lighting.pointLights.flatMap((point) => (point.bodyId ? [point.bodyId] : [])),
     ...lighting.spotLights.map((s) => s.bodyId),
     ...lighting.areaLights.map((a) => a.bodyId),
   ]);

@@ -4510,6 +4510,20 @@ p {
 .sun-controls > .lighting-toggle {
   font-weight: 600;
 }
+.point-controls {
+  display: grid;
+  gap: 12px;
+}
+.point-position {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.point-position input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
 .sun-direction-row {
   display: flex;
   align-items: center;

@@ -1202,6 +1202,7 @@ export function RenderStage(props: Props) {
           </div>
           <div className="render-tab-content" hidden={renderTab !== 'lighting'}>
             <LightingPanel
+              bodies={bodies}
               settings={effectiveSettings}
               busy={busy}
               onPreview={previewLighting}

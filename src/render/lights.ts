@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Body } from '../model/project';
+import type { Body, RenderPointLight } from '../model/project';
+import { anchorFrame } from '../model/motion';
 import { defaultAppearance, emissionSettings, type Emission } from '../model/materials';
 import { emissionDirection } from '../model/emission';
 import { textureFrameMatrix } from './materials';
@@ -12,6 +13,58 @@ class CircularTraceLight extends THREE.RectAreaLight {
 }
 
 export const previewLightLimit = 8;
+
+/** A hidden or removed fixture cannot illuminate the scene. */
+export function resolvePointLights(points: RenderPointLight[], visibleBodies: Body[]) {
+  return points.flatMap((point) => {
+    if (!point.fixtureId) return [point];
+    const body = visibleBodies.find((item) => item.id === point.fixtureId);
+    if (!body) return [];
+    const position = new THREE.Vector3(...point.position).applyMatrix4(anchorFrame(body)).toArray();
+    return [{ ...point, position }];
+  });
+}
+
+/** Reuse the live lights and shadow maps when editing. Each point has no renderable geometry. */
+export function syncPointLights(
+  group: THREE.Group,
+  points: RenderPointLight[],
+  shadowSlots: number,
+) {
+  const active = points.filter((point) => point.power > 0);
+  const existing = new Map(group.children.map((mount) => [mount.name, mount]));
+  for (const [index, point] of active.entries()) {
+    let mount = existing.get(point.id);
+    if (!mount) {
+      mount = new THREE.Group();
+      mount.name = point.id;
+      const light = new THREE.PointLight();
+      light.shadow.mapSize.set(512, 512);
+      light.shadow.normalBias = 0.1;
+      light.shadow.camera.near = 1;
+      light.shadow.camera.far = 400000;
+      light.shadow.camera.updateProjectionMatrix();
+      mount.add(light);
+      group.add(mount);
+    }
+    if (mount.userData.bodyId !== point.fixtureId) {
+      mount.userData.bodyId = point.fixtureId;
+      mount.matrix.identity();
+      mount.matrixWorldNeedsUpdate = true;
+    }
+    const light = mount.children[0] as THREE.PointLight;
+    light.castShadow = index < shadowSlots;
+    light.position.set(...point.position);
+    light.color.set(point.color);
+    // Both browser renderers use inverse-square falloff in millimetres.
+    light.intensity = point.power * 1000 ** 2;
+    existing.delete(point.id);
+  }
+  for (const mount of existing.values()) {
+    mount.removeFromParent();
+    (mount.children[0] as THREE.PointLight).dispose();
+  }
+}
 
 function shadowedSpot(color: string, intensity: number, angle: number, penumbra: number) {
   const light = new THREE.SpotLight(color, intensity, 0, angle, penumbra, 2);
