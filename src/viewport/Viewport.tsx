@@ -20,6 +20,7 @@ import { createOpeningPreview } from './openingPreview';
 import { installKnife } from './knife';
 import { captureModelView, modelCaptureScale, type CaptureFormat } from './capture';
 import { createGuideAnnotation } from './guideAnnotation';
+import { installPointLightHandles } from './pointLightHandles';
 import type { PreviewAnnotationColor } from '../model/annotationStyle';
 import { previewDimensionColor } from './dimensionAppearance';
 import { installTextureEditing } from './textureEditing';
@@ -74,6 +75,7 @@ import { createTriangleIndex } from './triangleIndex';
 import { createRenderer, watchGraphicsContext, contextLostMessage } from './graphicsContext';
 export type { Tool, CameraCommand } from './types';
 interface SceneApi {
+  pointHandles: () => void;
   previewAnnotationColor: PreviewAnnotationColor;
   animationCamera: AnimationCameraBridge;
   lens: () => void;
@@ -148,6 +150,11 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
   orthographic.up.set(0, 0, 1);
   perspective.position.set(1350, -1550, 1250);
   let camera: THREE.PerspectiveCamera | THREE.OrthographicCamera = perspective;
+  const pointHandles = installPointLightHandles(
+    container,
+    () => camera,
+    () => current().pointEditing,
+  );
   let halfHeight = 700;
   let controls = new OrbitControls<THREE.PerspectiveCamera | THREE.OrthographicCamera>(
     camera,
@@ -274,6 +281,7 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       }
     navigationGlass.prepareFrame();
     renderer.render(scene, camera);
+    pointHandles.update();
     hidden.forEach(({ object, visible }) => {
       object.visible = visible;
     });
@@ -1958,6 +1966,7 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
     render();
   };
   const result: SceneApi = {
+    pointHandles: pointHandles.update,
     animationCamera: {
       capture: () => {
         setProjection('perspective');
@@ -2104,6 +2113,7 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
     },
     dispose() {
       disposed = true;
+      pointHandles.dispose();
       navigationGlass.finish();
       motionPreview.dispose();
       animationPreview.dispose();
@@ -2250,6 +2260,10 @@ export function Viewport(props: Props) {
   }, [props.animation]);
   useEffect(() => api.current?.lens(), [props.modelFov]);
   useEffect(() => api.current?.light(), [props.lightEditing]);
+  useEffect(
+    () => api.current?.pointHandles(),
+    [props.pointEditing?.points, props.pointEditing?.bodies, props.pointEditing?.selectedId],
+  );
   useEffect(() => api.current?.color(), [props.colorPreview]);
   useEffect(() => api.current?.texture(), [props.editingTexture]);
   useEffect(

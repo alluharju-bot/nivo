@@ -84,6 +84,7 @@ export type Gesture =
     }
   | { type: 'pen'; point: Vec3; close?: boolean };
 export interface ViewportProps {
+  pointEditing?: import('./pointLightHandles').PointLightEditing;
   onAnnotationColorReady?: (preview?: PreviewAnnotationColor) => void;
   modelFov?: number;
   onAnimationCameraReady?: (

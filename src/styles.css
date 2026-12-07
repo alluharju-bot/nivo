@@ -3154,6 +3154,69 @@ p {
   display: block;
   touch-action: none;
 }
+.point-light-handles {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+  pointer-events: none;
+}
+.point-light-handle {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.point-light-handle.selected {
+  z-index: 1;
+}
+.point-light-handle button {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1.5px solid #fff4cf;
+  border-radius: 50%;
+  background: #49351ee8;
+  color: #ffe4a0;
+  box-shadow:
+    0 0 0 1px #463721,
+    0 1px 5px #0005;
+  font:
+    24px/1 system-ui,
+    sans-serif;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  pointer-events: auto;
+}
+.point-light-handle.selected button:first-child {
+  outline: 2px solid #ffa93e;
+  outline-offset: 2px;
+}
+.point-light-handle button:last-child {
+  top: -40px;
+  width: 24px;
+  height: 24px;
+  color: white;
+  border-color: #cee7ff;
+  background: #315a82;
+  font:
+    600 12px/1 system-ui,
+    sans-serif;
+  cursor: ns-resize;
+}
+.point-light-handle button:last-child::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  height: 12px;
+  border-left: 2px solid #cee7ff;
+  pointer-events: none;
+}
 .render-toolbar {
   position: absolute;
   top: 18px;

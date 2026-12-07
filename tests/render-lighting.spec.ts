@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { ready, save } from './helpers';
+import { headerAction, ready, save } from './helpers';
 import { makeBody } from '../src/model/project';
 import { defaultAppearance } from '../src/model/materials';
 import { placeMaterial } from '../src/model/textureVariation';
@@ -26,6 +26,56 @@ const cabinet = [
 }));
 const lighting = (page: Page) =>
   page.getByTestId('render-canvas').evaluate((c) => JSON.parse(c.dataset.lighting!));
+
+test('point light handles drag in the render and model views without orbiting the camera', async ({
+  page,
+}) => {
+  await ready(page, [makeBody(600, 450, 700)]);
+  await page.getByRole('button', { name: 'Renderöi', exact: true }).click();
+  await page.getByRole('button', { name: 'Valaistus', exact: true }).click();
+  await page.getByRole('button', { name: 'Lisää pistevalo' }).click();
+  const grip = page.getByRole('button', { name: 'Siirrä pistevaloa 1', exact: true });
+  const height = page.getByRole('button', { name: 'Säädä pistevalon 1 korkeutta', exact: true });
+  const drag = async (control: typeof grip, dx: number, dy: number, cancel = false) => {
+    await expect(control).toBeVisible();
+    const b = (await control.boundingBox())!;
+    const x = b.x + b.width / 2,
+      y = b.y + b.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 6 });
+    if (cancel) await page.keyboard.press('Escape');
+    await page.mouse.up();
+  };
+  const canvas = page.getByTestId('render-canvas');
+  const camera = await canvas.getAttribute('data-camera');
+  const initial = (await lighting(page)).pointLights[0].position;
+  await drag(grip, 53, -28);
+  await expect
+    .poll(async () => (await lighting(page)).pointLights[0].position)
+    .not.toEqual(initial);
+  await expect(canvas).toHaveAttribute('data-camera', camera!);
+  const placed = (await lighting(page)).pointLights[0].position;
+  await drag(grip, -37, 15, true);
+  expect((await lighting(page)).pointLights[0].position).toEqual(placed);
+  await page.getByLabel('Valaisimen runko', { exact: true }).selectOption({ index: 1 });
+  const mounted = (await lighting(page)).pointLights[0];
+  await drag(height, 0, -31);
+  await expect
+    .poll(async () => (await lighting(page)).pointLights[0].position[2])
+    .toBeGreaterThan(mounted.position[2]);
+  const raised = (await lighting(page)).pointLights[0];
+  expect(raised.position.slice(0, 2)).toEqual(mounted.position.slice(0, 2));
+  expect(raised.fixtureId).toBe(mounted.fixtureId);
+  await page.getByRole('button', { name: 'Kuva', exact: true }).click();
+  await expect(grip).toBeHidden();
+  await page.getByRole('button', { name: 'Takaisin malliin' }).click();
+  await drag(grip, -45, 28);
+  const saved = await save(page);
+  expect(saved.settings.render?.pointLights?.[0].position).not.toEqual(raised.position);
+  await headerAction(page, 'Peru');
+  expect((await save(page)).settings.render?.pointLights?.[0]).toEqual(raised);
+});
 
 test('sun, PBR, glass and the full preview spotlight budget coexist', async ({ page }) => {
   const errors: string[] = [];

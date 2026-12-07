@@ -1,6 +1,7 @@
 import { layerDomain } from './layers';
 import { setCameraLens, defaultFocalLength } from './cameraLens';
 import { installTextureEditing } from '../viewport/textureEditing';
+import { installPointLightHandles, type PointLightEditing } from '../viewport/pointLightHandles';
 import { canUpdateSurfaces, surfaceKey, type RenderModel } from './sceneChanges';
 import { loadStudioEnvironment } from './environment';
 import {
@@ -54,6 +55,7 @@ export const materialNames = {
   glass: 'Lasi',
 };
 type Props = {
+  pointEditing?: PointLightEditing;
   bodies: Body[];
   meshes: BodyMesh[];
   settings: RenderSettings;
@@ -149,6 +151,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       aspect: camera.aspect,
     });
     textureEditor.update();
+    pointHandles.update();
   };
   const progressive = progressiveRenderer(
     renderer,
@@ -197,6 +200,19 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
   const pointLights = new THREE.Group();
   let pointShadowSlots = previewLightLimit;
   scene.add(lights, pointLights);
+  const pointHandles = installPointLightHandles(
+    host,
+    () => camera,
+    () => current().pointEditing,
+    (id, world) => {
+      const light = pointLights.getObjectByName(id)?.children[0];
+      if (!light || light.position.equals(world) || disposed) return;
+      light.position.copy(world);
+      renderer.shadowMap.needsUpdate = true;
+      draw(false, false);
+    },
+    (active) => progressive.interaction(active),
+  );
   const labels = new THREE.Group();
   scene.add(labels);
   const navigation = installCameraNavigation(controls, canvas, () => model.children);
@@ -736,6 +752,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
       draw();
     },
     trace: progressive,
+    pointHandles: pointHandles.update,
     capture: async (mode: 'trace' | 'raster' = 'trace') => {
       await prepareWithin(Promise.all([environmentReady, library.ready()]), lifetime.signal);
       if (disposed) throw new Error('Renderöintinäkymä suljettiin ennen kuvan aloitusta.');
@@ -818,6 +835,7 @@ export function createRenderScene(host: HTMLDivElement, current: () => Props) {
     },
     dispose() {
       disposed = true;
+      pointHandles.dispose();
       lifetime.abort();
       progressive.dispose();
       look.dispose();

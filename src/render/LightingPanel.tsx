@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from 'react';
+import { useRef, type PointerEvent } from 'react';
 import {
   bounds,
   MAX_RENDER_POINT_LIGHTS,
@@ -17,18 +17,27 @@ type Props = {
   bodies: Body[];
   settings: RenderSettings;
   busy: boolean;
+  selectedPointId: string;
+  selectPoint: (id: string) => void;
   onPreview: (settings: RenderSettings) => void;
   onCommit: (settings?: RenderSettings) => void;
 };
 
-export function LightingPanel({ bodies, settings, busy, onPreview, onCommit }: Props) {
+export function LightingPanel({
+  bodies,
+  settings,
+  busy,
+  selectedPointId,
+  selectPoint,
+  onPreview,
+  onCommit,
+}: Props) {
   const sun = settings.sun ?? sunDefaults;
   const rotating = useRef(false);
   const patch = (value: Partial<RenderSettings>) => onPreview({ ...settings, ...value });
   const patchSun = (value: Partial<typeof sun>) => patch({ sun: { ...sun, ...value } });
   const commit = (value: Partial<RenderSettings>) => onCommit({ ...settings, ...value });
   const points = settings.pointLights ?? [];
-  const [selectedPointId, selectPoint] = useState('');
   const point = points.find((item) => item.id === selectedPointId) ?? points[0];
   const changePoint = (value: Partial<RenderPointLight>, save = false) => {
     const pointLights = points.map((item) => (item.id === point.id ? { ...item, ...value } : item));
@@ -261,8 +270,8 @@ export function LightingPanel({ bodies, settings, busy, onPreview, onCommit }: P
           </>
         )}
         <p className="lighting-help">
-          Pistevalo valaisee joka suuntaan ja on kuvassa näkymätön. Voit valita mallista valaisimen
-          rungon, jolloin valo seuraa kappaletta.
+          Siirrä valoa vetämällä sen symbolia näkymässä. Vedä Z-kahvaa ylös tai alas säätääksesi
+          korkeutta. Valmiissa kuvassa näkyy vain valaistus ja mahdollinen valaisimen runko.
         </p>
       </section>
       <section className="sun-controls">

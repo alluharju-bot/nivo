@@ -761,6 +761,7 @@ export default function App() {
   const markupMode = tool === 'measure' && ['area', 'note', 'highlight'].includes(measureMode);
 
   const [renderOpen, setRenderOpen] = useState(false);
+  const [selectedPointId, setSelectedPointId] = useState('');
   const [partsOpen, setPartsOpen] = useState(false);
   const [partsInitialTab, setPartsInitialTab] = useState<'exploded' | 'quantities'>('exploded');
   const [groupMove, setGroupMove] = useState<TreeMove>();
@@ -1166,6 +1167,15 @@ export default function App() {
       .filter((b) => visible.has(b.id) && (b.purpose === 'model' || b.purpose === 'component'))
       .map((b) => ({ ...b, locked: bodyLocked(b, project.groups) }));
   }, [visibleBodies, project.bodies, project.groups]);
+  const movePointLight = (id: string, position: Vec3) => {
+    const render = project.settings.render;
+    if (!render?.pointLights) return;
+    const pointLights = render.pointLights.map((p) => (p.id === id ? { ...p, position } : p));
+    void editor.transact(
+      { ...project, settings: { ...project.settings, render: { ...render, pointLights } } },
+      'Pistevalo siirretty.',
+    );
+  };
   const visibleMeshes = useMemo(() => {
     const ids = new Set(visibleBodies.map((body) => body.id));
     return editor.meshes.filter((mesh) => ids.has(mesh.id));
@@ -8484,6 +8494,29 @@ export default function App() {
               </div>
             )}
             <Viewport
+              pointEditing={
+                mode === 'model' &&
+                !busy &&
+                !renderOpen &&
+                !partsOpen &&
+                !animation.open &&
+                !motion.open &&
+                !geometryActive &&
+                !editingBodyId &&
+                (tool === 'select' || tool === 'move') &&
+                project.settings.render?.pointLights?.length
+                  ? {
+                      points: project.settings.render.pointLights,
+                      bodies: renderBodies,
+                      selectedId: selectedPointId,
+                      select: (id) => {
+                        select(undefined, undefined, false, true);
+                        setSelectedPointId(id);
+                      },
+                      commit: movePointLight,
+                    }
+                  : undefined
+              }
               modelFov={modelFov}
               onAnnotationColorReady={(preview) => {
                 previewAnnotationColor.current = preview;
@@ -12114,6 +12147,8 @@ export default function App() {
 
       {renderOpen && (
         <RenderStage
+          selectedPointId={selectedPointId}
+          selectPoint={setSelectedPointId}
           compact={compact}
           colorPreview={colorPreview}
           onPreviewColor={previewColor}

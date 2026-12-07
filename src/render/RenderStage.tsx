@@ -71,6 +71,8 @@ type Props = {
   bodies: Body[];
   meshes: BodyMesh[];
   selectedIds: string[];
+  selectedPointId: string;
+  selectPoint: (id: string) => void;
   settings: RenderSettings;
   views?: RenderView[];
   onViews: (views: RenderView[]) => Promise<boolean>;
@@ -239,6 +241,31 @@ export function RenderStage(props: Props) {
     bodies,
     meshes,
     settings: effectiveSettings,
+    pointEditing:
+      !busy &&
+      !gpuRunning &&
+      tool === 'select' &&
+      renderTab !== 'image' &&
+      effectiveSettings.pointLights?.length
+        ? {
+            points: effectiveSettings.pointLights,
+            bodies,
+            selectedId:
+              effectiveSettings.pointLights.find((p) => p.id === props.selectedPointId)?.id ??
+              effectiveSettings.pointLights[0].id,
+            select: (id) => {
+              props.selectPoint(id);
+              setRenderTab('lighting');
+            },
+            commit: (id, position) => {
+              const next = lightingDraftRef.current ?? effectiveSettings;
+              void commitLighting({
+                ...next,
+                pointLights: next.pointLights?.map((p) => (p.id === id ? { ...p, position } : p)),
+              });
+            },
+          }
+        : undefined,
     onPick: (id, face) => {
       if (busy) return;
       if (tool === 'paint') {
@@ -336,6 +363,10 @@ export function RenderStage(props: Props) {
   useEffect(() => {
     api.current?.settings();
   }, [settings, lightingDraft]);
+  useEffect(
+    () => api.current?.pointHandles(),
+    [props.selectedPointId, renderTab, tool, busy, gpuRunning],
+  );
   useEffect(() => {
     if (
       target !== 'all' &&
@@ -698,7 +729,9 @@ export function RenderStage(props: Props) {
               ? paintPick
                 ? 'Pipetti: napsauta pintaa · Esc peruuttaa'
                 : `Maalaa ${paintScope === 'face' ? 'pintaa' : 'osaa'} · I poimii materiaalin · oikea painike kiertää · Esc lopettaa`
-              : 'Vedä kiertääksesi · rulla zoomaa · klikkaa osaa valitaksesi sen materiaalin'}
+              : renderTab === 'lighting' && effectiveSettings.pointLights?.length
+                ? 'Vedä valosymbolia siirtääksesi pistevaloa · Z säätää korkeutta · Esc peruu vedon'
+                : 'Vedä kiertääksesi · rulla zoomaa · klikkaa osaa valitaksesi sen materiaalin'}
         </p>
       </div>
       <aside
@@ -1202,6 +1235,8 @@ export function RenderStage(props: Props) {
           </div>
           <div className="render-tab-content" hidden={renderTab !== 'lighting'}>
             <LightingPanel
+              selectedPointId={props.selectedPointId}
+              selectPoint={props.selectPoint}
               bodies={bodies}
               settings={effectiveSettings}
               busy={busy}
