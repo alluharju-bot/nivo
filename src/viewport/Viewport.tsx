@@ -2262,7 +2262,12 @@ export function Viewport(props: Props) {
   useEffect(() => api.current?.light(), [props.lightEditing]);
   useEffect(
     () => api.current?.pointHandles(),
-    [props.pointEditing?.points, props.pointEditing?.bodies, props.pointEditing?.selectedId],
+    [
+      props.pointEditing?.points,
+      props.pointEditing?.bodies,
+      props.pointEditing?.selectedId,
+      props.pointEditing?.axis,
+    ],
   );
   useEffect(() => api.current?.color(), [props.colorPreview]);
   useEffect(() => api.current?.texture(), [props.editingTexture]);

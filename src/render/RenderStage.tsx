@@ -730,7 +730,7 @@ export function RenderStage(props: Props) {
                 ? 'Pipetti: napsauta pintaa · Esc peruuttaa'
                 : `Maalaa ${paintScope === 'face' ? 'pintaa' : 'osaa'} · I poimii materiaalin · oikea painike kiertää · Esc lopettaa`
               : renderTab === 'lighting' && effectiveSettings.pointLights?.length
-                ? 'Vedä valosymbolia siirtääksesi pistevaloa · Z säätää korkeutta · Esc peruu vedon'
+                ? 'Vedä valosymbolia · X, Y tai Z lukitsee akselin vedon aikana · Esc peruu'
                 : 'Vedä kiertääksesi · rulla zoomaa · klikkaa osaa valitaksesi sen materiaalin'}
         </p>
       </div>

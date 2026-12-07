@@ -3196,19 +3196,37 @@ p {
   outline: 2px solid #ffa93e;
   outline-offset: 2px;
 }
-.point-light-handle button:last-child {
-  top: -40px;
-  width: 24px;
-  height: 24px;
+.point-light-handle button[data-axis] {
+  width: 26px;
+  height: 26px;
   color: white;
-  border-color: #cee7ff;
-  background: #315a82;
   font:
     600 12px/1 system-ui,
     sans-serif;
+}
+.point-light-handle button[data-axis='x'] {
+  top: 28px;
+  left: -26px;
+  background: #943d39;
+  border-color: #ffc9c4;
+}
+.point-light-handle button[data-axis='y'] {
+  top: 28px;
+  left: 26px;
+  background: #316a44;
+  border-color: #c4edcd;
+}
+.point-light-handle button[data-axis='z'] {
+  top: -40px;
+  border-color: #cee7ff;
+  background: #315a82;
   cursor: ns-resize;
 }
-.point-light-handle button:last-child::after {
+.point-light-handle .active-axis {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+.point-light-handle button[data-axis='z']::after {
   content: '';
   position: absolute;
   top: 100%;

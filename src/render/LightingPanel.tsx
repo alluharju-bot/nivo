@@ -270,8 +270,9 @@ export function LightingPanel({
           </>
         )}
         <p className="lighting-help">
-          Siirrä valoa vetämällä sen symbolia näkymässä. Vedä Z-kahvaa ylös tai alas säätääksesi
-          korkeutta. Valmiissa kuvassa näkyy vain valaistus ja mahdollinen valaisimen runko.
+          Vedä valosymbolia vapaasti tai siirrä valoa mallin X-, Y- tai Z-akselia pitkin vetämällä
+          kirjainkahvaa. Vedon aikana voit lukita akselin myös näppäimellä. Sama näppäin vapauttaa
+          lukituksen.
         </p>
       </section>
       <section className="sun-controls">

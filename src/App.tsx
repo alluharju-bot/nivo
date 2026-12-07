@@ -8509,6 +8509,7 @@ export default function App() {
                       points: project.settings.render.pointLights,
                       bodies: renderBodies,
                       selectedId: selectedPointId,
+                      axis: tool === 'move' ? axis : undefined,
                       select: (id) => {
                         select(undefined, undefined, false, true);
                         setSelectedPointId(id);

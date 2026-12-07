@@ -36,7 +36,7 @@ test('point light handles drag in the render and model views without orbiting th
   await page.getByRole('button', { name: 'Lisää pistevalo' }).click();
   const grip = page.getByRole('button', { name: 'Siirrä pistevaloa 1', exact: true });
   const height = page.getByRole('button', { name: 'Säädä pistevalon 1 korkeutta', exact: true });
-  const drag = async (control: typeof grip, dx: number, dy: number, cancel = false) => {
+  const drag = async (control: typeof grip, dx: number, dy: number, ...keys: string[]) => {
     await expect(control).toBeVisible();
     const b = (await control.boundingBox())!;
     const x = b.x + b.width / 2,
@@ -44,7 +44,7 @@ test('point light handles drag in the render and model views without orbiting th
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + dx, y + dy, { steps: 6 });
-    if (cancel) await page.keyboard.press('Escape');
+    for (const key of keys) await page.keyboard.press(key);
     await page.mouse.up();
   };
   const canvas = page.getByTestId('render-canvas');
@@ -56,8 +56,23 @@ test('point light handles drag in the render and model views without orbiting th
     .not.toEqual(initial);
   await expect(canvas).toHaveAttribute('data-camera', camera!);
   const placed = (await lighting(page)).pointLights[0].position;
-  await drag(grip, -37, 15, true);
+  await drag(grip, -37, 15, 'x', 'Escape');
   expect((await lighting(page)).pointLights[0].position).toEqual(placed);
+  const xHandle = page.getByRole('button', { name: 'Siirrä pistevaloa 1 X-akselilla' });
+  await drag(xHandle, 24, -10);
+  const onX = (await lighting(page)).pointLights[0].position;
+  expect(onX[0]).not.toBe(placed[0]);
+  expect(onX.slice(1)).toEqual(placed.slice(1));
+  // Changing the lock after moving must use the original grab point, even when released immediately.
+  await drag(grip, 27, -16, 'x', 'y');
+  const onY = (await lighting(page)).pointLights[0].position;
+  expect(onY[1]).not.toBe(onX[1]);
+  expect([onY[0], onY[2]]).toEqual([onX[0], onX[2]]);
+  await drag(grip, -22, 16, 'y', 'y');
+  const unlocked = (await lighting(page)).pointLights[0].position;
+  expect(unlocked[0]).not.toBe(onY[0]);
+  expect(unlocked[2]).not.toBe(onY[2]);
+  await expect(canvas).toHaveAttribute('data-camera', camera!);
   await page.getByLabel('Valaisimen runko', { exact: true }).selectOption({ index: 1 });
   const mounted = (await lighting(page)).pointLights[0];
   await drag(height, 0, -31);
@@ -70,9 +85,14 @@ test('point light handles drag in the render and model views without orbiting th
   await page.getByRole('button', { name: 'Kuva', exact: true }).click();
   await expect(grip).toBeHidden();
   await page.getByRole('button', { name: 'Takaisin malliin' }).click();
+  await page.getByRole('button', { name: 'Siirrä', exact: true }).click();
+  await page.keyboard.press('x');
+  await expect(xHandle).toHaveClass(/active-axis/);
   await drag(grip, -45, 28);
   const saved = await save(page);
-  expect(saved.settings.render?.pointLights?.[0].position).not.toEqual(raised.position);
+  const moved = saved.settings.render!.pointLights![0].position;
+  expect(moved[0]).not.toBe(raised.position[0]);
+  expect(moved.slice(1)).toEqual(raised.position.slice(1));
   await headerAction(page, 'Peru');
   expect((await save(page)).settings.render?.pointLights?.[0]).toEqual(raised);
 });
