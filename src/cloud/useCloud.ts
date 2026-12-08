@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from '@supabase/supabase-js';
+import type { AuthError, User } from '@supabase/supabase-js';
 import type { Project } from '../model/project';
 import { uid } from '../model/project';
 import { cloudClient, cloudConfigured, cloudServer } from './client';
@@ -11,6 +11,14 @@ import { loadSavedProject, type LocalSession } from '../storage/projects';
 import { CloudSnapshot } from './snapshot';
 import { SyncScheduler } from './scheduler';
 import { saveRevision } from '../storage/revisions';
+
+function checkSignInResponse(error: AuthError | null) {
+  if (error?.name === 'AuthRetryableFetchError' && error.status === 0)
+    throw new Error(
+      'Nivo ei saanut yhteyttä kirjautumispalveluun. Yritä myöhemmin uudelleen. Voit siirtää projektin toiselle laitteelle .nivo-tiedostona.',
+    );
+  if (error) throw error;
+}
 
 export function useCloud(project: Project, flushSave: () => Promise<void>) {
   const [user, setUser] = useState<User>();
@@ -273,23 +281,25 @@ export function useCloud(project: Project, flushSave: () => Promise<void>) {
     open,
     signIn: (email: string) =>
       run(async () => {
+        setNotice('');
         const { error } = await (
           await cloudClient()
         ).auth.signInWithOtp({
           email: email.trim(),
           options: { emailRedirectTo: location.origin + import.meta.env.BASE_URL },
         });
-        if (error) throw error;
+        checkSignInResponse(error);
         setNotice(
           'Kirjautumisviesti lähetetty. Avaa linkki tässä selaimessa tai syötä sähköpostin vahvistuskoodi.',
         );
       }),
     verify: (email: string, token: string) =>
       run(async () => {
+        setNotice('');
         const { error } = await (
           await cloudClient()
         ).auth.verifyOtp({ email: email.trim(), token: token.trim(), type: 'email' });
-        if (error) throw error;
+        checkSignInResponse(error);
       }),
     signOut: () =>
       run(async () => {
