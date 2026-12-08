@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import type { RenderEntry } from '../src/cloud/renderLibrary';
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { ready } from './helpers';
 import { makeBody } from '../src/model/project';
@@ -37,6 +39,8 @@ async function library(page: Page) {
   return page.getByRole('dialog', { name: 'Projektikirjasto', exact: true });
 }
 function cloudBackend() {
+  const renderParts = new Map<string, Buffer>();
+  const renders = new Map<string, RenderEntry>();
   const heads = new Map<string, CloudHead>(),
     files = new Map<string, string>();
   async function backend(c: BrowserContext) {
@@ -64,6 +68,31 @@ function cloudBackend() {
             'access-control-allow-methods': '*',
           },
         });
+      if (url.pathname.includes('/nivo-renders/')) {
+        const path = url.pathname.split('/nivo-renders/')[1];
+        if (!owner || !path.startsWith(owner + '/')) return respond({}, 403);
+        if (req.method() === 'POST') {
+          const form = await new Response(new Uint8Array(req.postDataBuffer()!).buffer, {
+            headers: { 'content-type': req.headers()['content-type'] },
+          }).formData();
+          if (renderParts.has(path)) return respond({ message: 'Already exists' }, 409);
+          renderParts.set(path, Buffer.from(await (form.get('') as File).arrayBuffer()));
+          return respond({ Key: path });
+        }
+        const body = renderParts.get(path);
+        return body
+          ? route.fulfill({ contentType: 'application/octet-stream', body })
+          : respond({}, 404);
+      }
+      if (url.pathname === '/rest/v1/nivo_renders') {
+        if (req.method() === 'POST') {
+          const row = req.postDataJSON();
+          if (!owner || row.owner_id !== owner) return respond({}, 403);
+          renders.set(row.id, { ...row, created_at: new Date().toISOString() });
+          return respond(null, 201);
+        }
+        return respond([...renders.values()].filter((row) => row.owner_id === owner));
+      }
       if (url.pathname.startsWith('/storage/v1/object/')) {
         const path = url.pathname.split('/nivo-projects/')[1];
         if (!path?.startsWith(owner + '/')) return respond({ message: 'Forbidden' }, 403);
@@ -109,7 +138,7 @@ function cloudBackend() {
       return respond({ message: 'Unhandled ' + url.pathname }, 404);
     });
   }
-  return { heads, files, backend };
+  return { heads, files, renders, backend };
 }
 test('two devices, offline edits, conflict preservation, restart and account isolation', async ({
   browser,
@@ -216,7 +245,8 @@ test('email code signs in with Enter, rejects a wrong code and signs out without
         ? reply(session(alice))
         : reply({ code: 'otp_expired', msg: 'Code expired' }, 403);
     }
-    if (url.pathname === '/rest/v1/nivo_projects') return reply([]);
+    if (['/rest/v1/nivo_projects', '/rest/v1/nivo_renders'].includes(url.pathname))
+      return reply([]);
     if (url.pathname === '/auth/v1/logout') return reply({});
     return reply({ message: 'Unexpected ' + url.pathname }, 404);
   });
@@ -298,3 +328,87 @@ test('automatic sync waits for an edit pause, manual sync bypasses it and anothe
   await expect(dialog.getByRole('alert')).toContainText('toisessa välilehdessä');
   expect(files.size).toBe(2);
 });
+
+for (const destination of ['download', 'file'])
+  test(`a finished excerpt plays and downloads identically on a second device (${destination})`, async ({
+    context,
+    page,
+    browser,
+  }) => {
+    test.setTimeout(180000);
+    const { renders, backend } = cloudBackend();
+    await account(context, alice);
+    await backend(context);
+    await ready(page);
+    await page.getByTestId('project-file').setInputFiles('public/examples/kamerakierros.nivo');
+    await page.getByLabel('Projektin nimi', { exact: true }).waitFor();
+    const animation = page.getByRole('button', { name: 'Animaatio', exact: true });
+    if (await animation.isVisible()) await animation.click();
+    else await page.getByLabel('Työtila', { exact: true }).selectOption('motion');
+    await page.getByRole('button', { name: 'Kamera & reitti', exact: true }).click();
+    await page.getByRole('button', { name: 'Renderöity esikatselu', exact: true }).click();
+    await page.locator('.animation-export-panel > summary').click();
+    await page.getByLabel('Animaation renderöintitapa').selectOption('pbr');
+    await page.getByLabel('Animaation kuvataajuus').fill('10');
+    await page.getByLabel('Renderöinnin loppu').fill('5');
+    await page.getByLabel('Animaation resoluutio').selectOption('0');
+    await page.evaluate((destination) => {
+      Object.defineProperty(window, 'showSaveFilePicker', {
+        value:
+          destination === 'file'
+            ? async () =>
+                (await navigator.storage.getDirectory()).getFileHandle('kierros.mp4', {
+                  create: true,
+                })
+            : undefined,
+        configurable: true,
+      });
+    }, destination);
+    const saved = destination === 'download' ? page.waitForEvent('download') : undefined;
+    await page.getByRole('button', { name: 'Renderöi animaatio', exact: true }).click();
+    await page.getByRole('button', { name: 'Viimeistele tähän', exact: true }).click();
+    const summary = page.getByRole('status').filter({ hasText: /Video valmis ·/ });
+    await expect(summary).toBeVisible();
+    const local = saved
+      ? await readFile((await (await saved).path())!)
+      : Buffer.from(
+          await page.evaluate(async () => {
+            const handle = await (
+              await navigator.storage.getDirectory()
+            ).getFileHandle('kierros.mp4');
+            return Array.from(new Uint8Array(await (await handle.getFile()).arrayBuffer()));
+          }),
+        );
+    const count = Number((await summary.innerText()).match(/(\d+) ruutua/)![1]);
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(50);
+    await expect
+      .poll(() =>
+        page.getByLabel('Valmis animaatio').evaluate((el) => (el as HTMLVideoElement).duration),
+      )
+      .toBeCloseTo(count / 10, 2);
+    await page.getByLabel('Valmis animaatio').evaluate(async (el) => {
+      const video = el as HTMLVideoElement;
+      video.muted = true;
+      await video.play();
+    });
+    await expect
+      .poll(() =>
+        page.getByLabel('Valmis animaatio').evaluate((el) => (el as HTMLVideoElement).currentTime),
+      )
+      .toBeGreaterThan(0);
+    await expect.poll(() => renders.size).toBe(1);
+    const other = await browser.newContext();
+    try {
+      await account(other, alice);
+      await backend(other);
+      const mac = await other.newPage();
+      await ready(mac);
+      const lib = await library(mac);
+      const downloaded = mac.waitForEvent('download');
+      await lib.getByRole('button', { name: 'Lataa', exact: true }).click();
+      expect((await readFile((await (await downloaded).path())!)).equals(local)).toBe(true);
+    } finally {
+      await other.close();
+    }
+  });

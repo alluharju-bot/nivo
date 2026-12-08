@@ -62,6 +62,12 @@ Build ja paikallinen käynnistys hylkäävät puutteellisen konfiguraation sekä
 
 Synkronointi siirtää kokonaisen projektin (sisältäen projektin omat tekstuurit ja merkinnät), enintään 50 Mt/tallenne. Selaimen Peru-historia ja paikalliset nimetyt vertailuversiot eivät vielä synkronoidu. Pilvitallennuksen aiempia tiedostoja ei tässä versiossa poisteta automaattisesti, joten tilankäyttöä on seurattava. Tuotantokäyttöönoton seuraava vaihe on versioiden säilytysraja ja palvelinpuolinen siivous, käyttäjäkohtainen tilakiintiö ja pilviprojektin hallittu poistaminen. Pilvi ei vielä tarjoa yhteismuokkausta tai kutsuttavia projektijakoja.
 
+## Renderikirjasto
+
+Kirjautuneen käyttäjän uudet PNG-kuvat, MP4-videot ja PNG-sarjojen vientitiedostot tallentuvat automaattisesti projektikirjaston kohtaan **Renderöidyt kuvat ja videot**. Samalla tilillä voi ladata alkuperäisen tiedoston toisella laitteella. Myös kesken viimeistelty video tallentuu. Projektin synkronoinnin voi valita erikseen.
+
+Ota käyttöön migraatio `supabase/migrations/202612080001_render_library.sql` Nivon Supabase-projektissa. Selain säilyttää lähetysjonon laite- ja tilikohtaisesti IndexedDB:ssä ja jatkaa lähettämistä, kun verkkoyhteys palautuu tai käyttäjä palaa Nivoon. Kirjaston päivityspainike yrittää jonossa olevia lähetyksiä uudelleen. Yksityiseen `nivo-renders`-säiliöön siirretään enintään 6 MiB kerrallaan. Tiedosto tulee luetteloon vasta kaikkien osien tallennuttua. Palvelun tallennustilakiintiö koskee myös renderikirjastoa.
+
 ## Testaus
 
 `npm test` ajaa synkronointiskenaariot sekä migraation PostgreSQL-yhteensopivassa PGlite-testitietokannassa. Testi luo Supabasen auth/storage-rakenteiden vähimmäisvastineet, tarkistaa käyttäjäeristyksen, anonyymin eston, muuttumattomat tiedostot ja versioristiriidat. Tämä ei korvaa oikean Supabase-palvelun käyttöönottotestiä.

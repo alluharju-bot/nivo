@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Project } from '../model/project';
 import type { AnimationWorkspaceState } from './AnimationWorkspace';
 import type { RenderSnapshot, SnapshotMode } from '../render/snapshot';
@@ -35,6 +35,8 @@ import {
   type LocalBridgeHealth,
 } from '../render/localBridge';
 import { downloadFile, safeFilename } from '../storage/projects';
+
+import { RenderArchiveContext, useDownloadRender } from '../cloud/useRenderArchive';
 
 const gpuQualityPresets = [
   { name: 'Esikatselu (GPU)', samples: 32, bounces: 6 },
@@ -78,6 +80,9 @@ const traceQualityPresets = [
   },
 ] as const;
 
+function clipSummary(frames: number, fps: number) {
+  return `Video valmis · ${frames} ruutua · ${(frames / fps).toLocaleString('fi-FI', { maximumFractionDigits: 2 })} s`;
+}
 const renderScales = [
   { value: 1, label: '100 % · natiivi' },
   { value: 0.75, label: '75 % · ~1,8× nopeampi' },
@@ -101,6 +106,23 @@ export function AnimationExportPanel({
   onAspect: (aspect: number) => void;
   onPreview: (canvas: HTMLCanvasElement, preview: RenderFramePreview & { time: number }) => void;
 }) {
+  const archive = useContext(RenderArchiveContext);
+  const downloadRender = useDownloadRender();
+  const finishRequested = useRef(false);
+  const gpuFinish = useRef<(() => Promise<void>) | undefined>(undefined);
+  const [finishing, setFinishing] = useState(false);
+  const [finishError, setFinishError] = useState('');
+  const [movie, setMovie] = useState<Blob>();
+  const [movieUrl, setMovieUrl] = useState('');
+  useEffect(() => {
+    if (!movie) {
+      setMovieUrl('');
+      return;
+    }
+    const url = URL.createObjectURL(movie);
+    setMovieUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [movie]);
   const [bridge, setBridge] = useState<LocalBridgeHealth>();
   const [engine, setEngine] = useState<AnimationRenderEngine>('trace');
   const [resolution, setResolution] = useState(1);
@@ -234,6 +256,11 @@ export function AnimationExportPanel({
     let output: Awaited<ReturnType<typeof createAnimationOutput>> | undefined;
     const abort = new AbortController();
     controller.current = abort;
+    gpuFinish.current = undefined;
+    finishRequested.current = false;
+    setFinishing(false);
+    setFinishError('');
+    setMovie(undefined);
     started.current = performance.now();
     setRunning(true);
     setMessage('Valitaan tallennuspaikkaa');
@@ -301,7 +328,7 @@ export function AnimationExportPanel({
           (p) => {
             if (!mounted.current) return;
             const doneFrames = p.frame ?? 0;
-            setCompleted(doneFrames);
+            if (p.frame !== undefined) setCompleted(doneFrames);
             setFinalizing(p.stage === 'encoding');
             setMessage(p.message || '');
             if (typeof p.remainingSeconds === 'number' && Number.isFinite(p.remainingSeconds)) {
@@ -332,17 +359,25 @@ export function AnimationExportPanel({
               time: test ? testTime : plan.time(frameIndex),
             }),
           test ? testTime : undefined,
+          undefined,
+          (finish) => {
+            gpuFinish.current = finish;
+          },
         );
         abort.signal.throwIfAborted();
-        downloadFile(result.blob, result.filename, result.mime);
+        downloadRender(result.blob, result.filename, result.mime);
+        if (mounted.current && result.mime === 'video/mp4') setMovie(result.blob);
         if (mounted.current) {
-          setCompleted(totalFrames);
+          const written = result.framesWritten ?? totalFrames;
+          setCompleted(written);
           setRemainingSeconds(0);
           if (result.diagnostics) setGpuDiagnostics(result.diagnostics);
           setMessage(
             test
               ? 'GPU-testruutu renderöity ja ladattu.'
-              : 'Animaatio renderöity paikallisella GPU:lla ja ladattu.',
+              : written < totalFrames
+                ? clipSummary(written, settings.fps)
+                : 'Animaatio renderöity paikallisella GPU:lla ja ladattu.',
           );
         }
         return;
@@ -380,6 +415,10 @@ export function AnimationExportPanel({
           settings,
           { data, clipId: clip.id },
           skipFrames?.size ?? 0,
+          (blob, filename) => {
+            archive?.(blob, filename);
+            if (mounted.current && blob.type === 'video/mp4') setMovie(blob);
+          },
         );
       }
       abort.signal.throwIfAborted();
@@ -415,7 +454,7 @@ export function AnimationExportPanel({
       const saveCallback = async (canvas: HTMLCanvasElement, index: number) => {
         abort.signal.throwIfAborted();
         if (test)
-          downloadFile(
+          downloadRender(
             await canvasPNG(canvas),
             `${safeFilename(name)}-${testTime.toFixed(2)}s.png`,
             'image/png',
@@ -457,6 +496,7 @@ export function AnimationExportPanel({
             reuseStillFrames: true,
             supersample: settings.supersample,
             skipFrames,
+            shouldFinish: () => finishRequested.current,
           },
           abort.signal,
           progressCallback,
@@ -475,6 +515,7 @@ export function AnimationExportPanel({
             filterGlossyFactor: settings.filterGlossy,
             temporalWeight,
             skipFrames,
+            shouldFinish: () => finishRequested.current,
             frameTargetSamples:
               classification && motionSamples !== samples
                 ? (index) => (classification.kinds[index] === 'moving' ? motionSamples : samples)
@@ -494,7 +535,7 @@ export function AnimationExportPanel({
         format === 'mp4' && !test ? 'Viimeistellään MP4-videota' : 'Viimeistellään kuvatallennusta',
       );
       await yieldRenderUI(abort.signal);
-      await output?.finish();
+      await output?.finish(savedCount === totalFrames);
       output = undefined;
       abort.signal.throwIfAborted();
       if (mounted.current) {
@@ -502,7 +543,11 @@ export function AnimationExportPanel({
         setMessage(
           test
             ? 'Testruutu tallennettu valitulla resoluutiolla ja laadulla.'
-            : 'Animaatio renderöity ja tallennettu.',
+            : savedCount < totalFrames
+              ? format === 'mp4'
+                ? clipSummary(savedCount, fps)
+                : `${savedCount} ruutua tallennettu PNG-kuvasarjaan.`
+              : 'Animaatio renderöity ja tallennettu.',
         );
       }
     } catch (e) {
@@ -524,6 +569,19 @@ export function AnimationExportPanel({
         setRunning(false);
         onBusy(false);
       }
+    }
+  };
+  const finishHere = async () => {
+    if (!controller.current || finishRequested.current) return;
+    finishRequested.current = true;
+    setFinishing(true);
+    setFinishError('');
+    try {
+      await gpuFinish.current?.();
+    } catch {
+      finishRequested.current = false;
+      setFinishing(false);
+      if (mounted.current) setFinishError('Viimeistelypyyntö ei mennyt perille. Yritä uudelleen.');
     }
   };
   const position = animationRenderPosition(completed, total, progress);
@@ -956,6 +1014,12 @@ export function AnimationExportPanel({
                 ? `Paikallinen GPU-kiihdytin valmis: ${bridge.device} (${bridge.backend}, Blender ${bridge.blenderVersion}). Analyyttiset LED-valot, arkkitehtilasi, Micro-Bevel, AgX-kontrasti ja mallin välimuisti aktiivisina.`
                 : bridge?.error || 'Tarkistetaan GPU-yhteyttä…'}
             </p>
+            {bridge?.ok && !bridge.canFinish && (
+              <p>
+                Päivitä ja käynnistä GPU-kiihdytin uudelleen, jotta voit viimeistellä videon kesken
+                renderöinnin.
+              </p>
+            )}
             <GpuBridgeConnection
               bridge={bridge}
               disabled={running}
@@ -994,12 +1058,24 @@ export function AnimationExportPanel({
             </strong>
             <span>
               {completed} / {total} ruutua · kulunut {formatDuration(elapsed)}
-              {running && !finalizing && remainingSeconds !== undefined
+              {running && !finishing && !finalizing && remainingSeconds !== undefined
                 ? ` · jäljellä n. ${formatDuration(remainingSeconds)}`
                 : ''}
             </span>
-            {running && (
-              <button onClick={() => controller.current?.abort()}>Keskeytä renderöinti</button>
+            {running && total > 1 && (engine !== 'gpu' || gpuFinish.current) && (
+              <button
+                disabled={finishing || finalizing || completed < 1 || completed >= total}
+                onClick={() => void finishHere()}
+              >
+                {finishing
+                  ? 'Viimeistellään…'
+                  : format === 'png' && engine !== 'gpu'
+                    ? 'Viimeistele kuvasarja tähän'
+                    : 'Viimeistele tähän'}
+              </button>
+            )}
+            {running && !finalizing && (
+              <button onClick={() => controller.current?.abort()}>Peruuta renderöinti</button>
             )}
           </div>
           <progress
@@ -1025,6 +1101,17 @@ export function AnimationExportPanel({
               ? ' · aika-arvio lasketaan ensimmäisten ruutujen jälkeen'
               : ''}
           </p>
+          {finishError && <p role="alert">{finishError}</p>}
+          {!running && movieUrl && (
+            <video
+              aria-label="Valmis animaatio"
+              controls
+              playsInline
+              preload="metadata"
+              src={movieUrl}
+              style={{ width: '100%' }}
+            />
+          )}
           {(progress?.diagnostics || gpuDiagnostics) && !running && (
             <button
               className="animation-render-diagnostics"

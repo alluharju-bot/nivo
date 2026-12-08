@@ -316,7 +316,7 @@ async function startBlenderJob(job) {
           broadcastEvent(job, {
             stage: 'done',
             message: 'Renderöinti valmis.',
-            frame: job.totalFrames,
+            frame: data.framesWritten ?? job.totalFrames,
             totalFrames: job.totalFrames,
             computedFrames: data.computedFrames ?? job.totalFrames,
             reusedFrames: data.reusedFrames ?? 0,
@@ -394,6 +394,7 @@ const server = http.createServer(async (req, res) => {
       ...healthInfo,
       busy: activeJobId !== null,
       maxUploadBytes: MAX_UPLOAD_BYTES,
+      canFinish: true,
     });
     return;
   }
@@ -465,6 +466,7 @@ const server = http.createServer(async (req, res) => {
         backend: healthInfo.backend,
         device: healthInfo.device,
         totalFrames: job.totalFrames,
+        canFinish: true,
       });
     } catch (err) {
       if (!res.destroyed) sendJson(req, res, err.statusCode || 400, { error: err.message });
@@ -478,7 +480,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const match = /^\/jobs\/([0-9a-f-]+)\/(events|preview|cancel|result)$/.exec(url.pathname);
+  const match = /^\/jobs\/([0-9a-f-]+)\/(events|preview|cancel|finish|result)$/.exec(url.pathname);
   if (match) {
     const [, id, action] = match;
     const job = jobs.get(id);
@@ -511,6 +513,17 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'no-store',
       });
       fs.createReadStream(previewPath).pipe(res);
+      return;
+    }
+
+    if (req.method === 'POST' && action === 'finish') {
+      if (job.cancelled) return sendJson(req, res, 409, { error: 'Työ on peruutettu.' });
+      try {
+        if (!job.done) await fsp.writeFile(path.join(job.dir, 'finish-requested'), '');
+        sendJson(req, res, 200, { ok: true });
+      } catch {
+        sendJson(req, res, 500, { error: 'GPU-työn viimeistelypyyntö epäonnistui.' });
+      }
       return;
     }
 

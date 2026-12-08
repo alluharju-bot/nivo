@@ -942,7 +942,10 @@ def run_job(job_dir):
     last_preview_time = 0.0
 
     # Track animated body nodes by custom property or name if spotlights need moving transforms
+    finish_marker = Path(job_dir) / 'finish-requested'
     for idx, fr in enumerate(frames):
+        if idx and finish_marker.exists():
+            break
         reuse_of = fr.get('reuseOf')
         if reuse_of is not None and rendered_paths[reuse_of]:
             rendered_paths[idx] = rendered_paths[reuse_of]
@@ -1102,13 +1105,15 @@ def run_job(job_dir):
             'previewUpdated': preview_ok,
         })
 
-    fmt = job.get('format', 'mp4')
+    written = computed_frames + reused_frames
+    rendered_paths = rendered_paths[:written]
+    fmt = 'mp4' if written < total_frames else job.get('format', 'mp4')
     safe_name = str(job.get('name') or 'nivo-animation')
-    if fmt == 'mp4' and total_frames > 1:
+    if fmt == 'mp4':
         emit('NIVO_PROGRESS', {
             'stage': 'encoding',
             'message': 'Pakataan H.264 MP4 -videota',
-            'frame': total_frames,
+            'frame': written,
             'totalFrames': total_frames,
             'computedFrames': computed_frames,
             'reusedFrames': reused_frames,
@@ -1135,7 +1140,7 @@ def run_job(job_dir):
         emit('NIVO_PROGRESS', {
             'stage': 'encoding',
             'message': 'Pakataan häviötöntä PNG-kuvasarjaa',
-            'frame': total_frames,
+            'frame': written,
             'totalFrames': total_frames,
             'computedFrames': computed_frames,
             'reusedFrames': reused_frames,
@@ -1150,6 +1155,7 @@ def run_job(job_dir):
 
     total_elapsed = time.perf_counter() - job_start
     emit('NIVO_DONE', {
+        'framesWritten': written,
         'resultPath': result_path,
         'mime': mime,
         'filename': filename,

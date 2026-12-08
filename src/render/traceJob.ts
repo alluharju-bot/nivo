@@ -36,6 +36,7 @@ export type RenderJobOptions = {
   /** Secondary glossy roughness clamp (0..1) to suppress fireflies in fast animation renders. */
   filterGlossyFactor?: number;
   /** Already-completed frames to skip when resuming a PNG sequence export. */
+  shouldFinish?: () => boolean;
   skipFrames?: ReadonlySet<number>;
 };
 export type RenderFrameTiming = {
@@ -367,7 +368,8 @@ export async function renderFrames(
     stillFrame(snapshot.camera, false);
     let hasRenderedCanvas = false;
     let lastReusedYield = performance.now();
-    for (frame = 0; frame < frames; frame++) {
+    frameLoop: for (frame = 0; frame < frames; frame++) {
+      if (options.shouldFinish?.()) break;
       frameTarget = Math.max(
         1,
         Math.min(65536, Math.round(options.frameTargetSamples?.(frame) ?? target)),
@@ -436,6 +438,7 @@ export async function renderFrames(
       while (!frameSampled || tracer.samples < frameTarget) {
         await yieldRenderWork(signal);
         check();
+        if (options.shouldFinish?.()) break frameLoop;
         if (document.hidden) {
           waiting.reset();
           pulse('preparing', 'Tauolla — palaa tälle välilehdelle');

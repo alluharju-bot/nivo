@@ -11,7 +11,8 @@ import { traceStatusLabel, type TraceStatus } from '../render/progressive';
 import { watchGraphicsContext, contextLostMessage } from '../viewport/graphicsContext';
 import type { AnimationWorkspaceState } from './AnimationWorkspace';
 import { AnimationExportPanel } from './AnimationExportPanel';
-import { downloadFile, safeFilename } from '../storage/projects';
+import { useDownloadRender } from '../cloud/useRenderArchive';
+import { safeFilename } from '../storage/projects';
 import type { RenderFramePreview } from '../render/traceJob';
 
 export function AnimationRenderPreview({
@@ -24,6 +25,7 @@ export function AnimationRenderPreview({
   const host = useRef<HTMLDivElement>(null),
     stage = useRef<HTMLDivElement>(null),
     dialog = useRef<HTMLElement>(null);
+  const downloadRender = useDownloadRender();
   const api = useRef<ReturnType<typeof createRenderScene> | undefined>(undefined);
   const latest = useRef({ s, project });
   latest.current = { s, project };
@@ -164,7 +166,7 @@ export function AnimationRenderPreview({
       const blob = quality
         ? await api.current.trace.exportPNG()
         : await api.current.exportPNG(1920);
-      downloadFile(
+      downloadRender(
         blob,
         `${safeFilename(project.name)}-${s.currentTime().toFixed(2)}s.png`,
         'image/png',
@@ -194,7 +196,7 @@ export function AnimationRenderPreview({
           if (
             !rendering &&
             e.key === ' ' &&
-            !(e.target as HTMLElement).closest('input,select,button')
+            !(e.target as HTMLElement).closest('input,select,button,video')
           ) {
             e.preventDefault();
             s.playing ? s.pause() : s.play();
@@ -202,7 +204,7 @@ export function AnimationRenderPreview({
           if (e.key === 'Tab') {
             const focusable = [
               ...e.currentTarget.querySelectorAll<HTMLElement>(
-                'button:not(:disabled),input,select',
+                'button:not(:disabled),input,select,video[controls]',
               ),
             ];
             const first = focusable[0],

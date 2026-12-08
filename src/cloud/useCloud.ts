@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AuthError, User } from '@supabase/supabase-js';
 import type { Project } from '../model/project';
 import { uid } from '../model/project';
+import { useRenderArchive } from './useRenderArchive';
 import { cloudClient, cloudConfigured, cloudServer } from './client';
 import { readBinding, writeBinding, removeBinding } from './bindings';
 import { supabaseRemote } from './remote';
@@ -66,6 +67,7 @@ export function useCloud(project: Project, flushSave: () => Promise<void>) {
     setEntries([]);
     setError('');
   }, [user?.id]);
+  const media = useRenderArchive(user?.id);
   const scope = user ? `${cloudServer}|${user.id}` : '';
   const guard = (id: string) => {
     if (!mounted.current || current.current.user?.id !== id)
@@ -266,6 +268,7 @@ export function useCloud(project: Project, flushSave: () => Promise<void>) {
     });
   return {
     configured: cloudConfigured,
+    media,
     user,
     enabled,
     result,

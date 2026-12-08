@@ -4,6 +4,7 @@ import type { Project } from '../model/project';
 import type { BodyMesh } from '../cad/protocol';
 import { assemblyParts, explodeParts, partRows, partsCSV } from '../model/parts';
 import { createRenderScene, renderDefaults } from '../render/scene';
+import { useDownloadRender } from '../cloud/useRenderArchive';
 import { downloadFile, safeFilename } from '../storage/projects';
 import { formatLength } from '../model/units';
 import { groupPath, groupBodies } from '../model/groups';
@@ -116,6 +117,7 @@ function ExplodedParts({
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
   const host = useRef<HTMLDivElement>(null);
+  const downloadRender = useDownloadRender();
   const api = useRef<ReturnType<typeof createRenderScene>>(undefined);
   const bodies = useMemo(() => assemblyParts(project, target), [project, target]);
   const exploded = useMemo(() => explodeParts(bodies, meshes, amount), [bodies, meshes, amount]);
@@ -158,7 +160,7 @@ function ExplodedParts({
     setError('');
     try {
       const blob = await api.current?.exportPNG(2400);
-      if (blob) downloadFile(blob, `${safeFilename(project.name)}-rajaytyskuva.png`, 'image/png');
+      if (blob) downloadRender(blob, `${safeFilename(project.name)}-rajaytyskuva.png`, 'image/png');
     } catch (e) {
       setError((e as Error).message);
     } finally {

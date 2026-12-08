@@ -27,6 +27,7 @@ import FractureWorkspace from './fracture/FractureWorkspace';
 import { insertFragments } from './fracture/project';
 import { useTreeExpansion } from './ui/useTreeExpansion';
 import { setGroupHold, setSelectionHold } from './model/groups';
+import { RenderArchiveContext } from './cloud/useRenderArchive';
 import { useCloud } from './cloud/useCloud';
 import type { DrawingScope } from './model/drawingAnnotations';
 import type { DrawingView } from './model/drawingViews';
@@ -911,7 +912,7 @@ export default function App() {
   const [cabinetOpen, setCabinetOpen] = useState(false);
   const [openingOpen, setOpeningOpen] = useState(false);
   const [interiorOpen, setInteriorOpen] = useState(false);
-  const renderJob = useRenderJob();
+  const renderJob = useRenderJob(cloud.media.save);
   const [captureFormat, setCaptureFormat] = useState<CaptureFormat>('screen');
   const [modelFov, setModelFov] = useState(defaultModelFov);
   const captureModel = useRef<((format?: CaptureFormat) => Promise<Blob>) | undefined>(undefined);
@@ -928,7 +929,9 @@ export default function App() {
           : captureFormat === 'a3-portrait'
             ? 'a3-pysty'
             : 'a3-vaaka';
-      downloadFile(image, `${safeFilename(project.name)}-${suffix}.png`, 'image/png');
+      const filename = `${safeFilename(project.name)}-${suffix}.png`;
+      downloadFile(image, filename, 'image/png');
+      cloud.media.save?.(image, filename);
       editor.setMessage('Mallinnusnäkymä tallennettu PNG-kuvaksi.');
     } catch (error) {
       editor.setError(error instanceof Error ? error.message : 'Kuvan tallentaminen epäonnistui.');
@@ -7312,7 +7315,7 @@ export default function App() {
     },
     onResetGesture: resetGesture,
   };
-  return (
+  const shell = (
     <div className="app-shell" data-compact={compact} onContextMenu={(e) => e.preventDefault()}>
       <header className="app-header">
         <a
@@ -7446,6 +7449,15 @@ export default function App() {
               }
             />
             {editor.busy ? 'Lasketaan muutosta…' : editor.saveStatus || 'Valmistellaan…'}
+            {cloud.media.notice && (
+              <button
+                className="cloud-status"
+                title={cloud.media.notice}
+                onClick={() => void openLibrary()}
+              >
+                {cloud.media.notice.split(' · ')[0]}
+              </button>
+            )}
             {cloud.enabled && (
               <button
                 className="cloud-status"
@@ -12378,5 +12390,8 @@ export default function App() {
         </GuideBoundary>
       )}
     </div>
+  );
+  return (
+    <RenderArchiveContext.Provider value={cloud.media.save}>{shell}</RenderArchiveContext.Provider>
   );
 }

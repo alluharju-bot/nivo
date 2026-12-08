@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Cloud, RefreshCw } from 'lucide-react';
 import type { CloudController } from '../cloud/useCloud';
 import type { LocalSession } from '../storage/projects';
+import { CloudRenders } from './CloudRenders';
 export function CloudProjects({
   cloud,
   onOpen,
@@ -153,6 +154,7 @@ export function CloudProjects({
               </button>
             </div>
           ))}
+          <CloudRenders key={cloud.user.id} owner={cloud.user.id} media={cloud.media} />
           {!cloud.entries.length && (
             <p className="muted">Synkronoidut projektit näkyvät täällä kaikilla laitteillasi.</p>
           )}

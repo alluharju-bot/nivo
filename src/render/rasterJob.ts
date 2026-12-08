@@ -19,6 +19,7 @@ export type RasterJobOptions = {
   width: number;
   reuseStillFrames?: boolean;
   supersample?: 1 | 1.5 | 2;
+  shouldFinish?: () => boolean;
   skipFrames?: ReadonlySet<number>;
 };
 
@@ -238,6 +239,7 @@ export async function renderRasterFrames(
     let lastReport = 0;
 
     for (frame = 0; frame < frames; frame++) {
+      if (options.shouldFinish?.()) break;
       check();
       if (renderer.getContext().isContextLost())
         throw new Error('Näytönohjaimen yhteys katkesi. Kokeile pienempää kuvakokoa.');

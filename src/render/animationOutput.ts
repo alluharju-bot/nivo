@@ -71,6 +71,7 @@ export async function createAnimationOutput(
   settings: AnimationRenderSettings,
   metadata: unknown,
   initialCount = 0,
+  onFile?: (blob: Blob, filename: string) => void,
 ) {
   let count = initialCount;
   const writeFile = async (name: string, data: Blob | string) => {
@@ -107,11 +108,10 @@ export async function createAnimationOutput(
         `Nivo PNG sequence. Extract all parts into one folder.\nffmpeg -framerate ${settings.fps} -i frame-%06d.png -c:v libx264 -crf 16 -pix_fmt yuv420p animation.mp4\nFrames start at 000000; source time starts at ${settings.start}s.\n`,
       );
       const zip = zipSync(entries, { level: 0 });
-      downloadFile(
-        zip as Uint8Array<ArrayBuffer>,
-        `${destination.name}-${String(part++).padStart(3, '0')}.zip`,
-        'application/zip',
-      );
+      const filename = `${destination.name}-${String(part++).padStart(3, '0')}.zip`;
+      const blob = new Blob([zip as Uint8Array<ArrayBuffer>], { type: 'application/zip' });
+      downloadFile(blob, filename, blob.type);
+      onFile?.(blob, filename);
       entries = {};
       bytes = 0;
     };
@@ -120,17 +120,19 @@ export async function createAnimationOutput(
       async add(canvas: HTMLCanvasElement, index: number) {
         const name = `frame-${String(index).padStart(6, '0')}.png`,
           blob = await canvasPNG(canvas);
-        if (destination.directory) await writeFile(name, blob);
-        else {
+        if (destination.directory) {
+          await writeFile(name, blob);
+          onFile?.(blob, `${destination.name}-${name}`);
+        } else {
           if (bytes + blob.size > 64 * 1024 * 1024) flush(false);
           entries[name] = new Uint8Array(await blob.arrayBuffer());
           bytes += blob.size;
         }
         count++;
       },
-      async finish() {
-        if (destination.directory) await writeFile('render.json', manifest(true));
-        else flush(true);
+      async finish(complete = true) {
+        if (destination.directory) await writeFile('render.json', manifest(complete));
+        else flush(complete);
       },
       async cancel() {
         if (destination.directory) await writeFile('render.json', manifest(false));
@@ -190,7 +192,15 @@ export async function createAnimationOutput(
     async finish() {
       source?.close();
       await output.finalize();
-      if (buffer?.buffer) downloadFile(buffer.buffer, `${destination.name}.mp4`, 'video/mp4');
+      const filename = destination.file?.name ?? `${destination.name}.mp4`;
+      if (buffer?.buffer) {
+        const blob = new Blob([buffer.buffer], { type: 'video/mp4' });
+        downloadFile(blob, filename, blob.type);
+        onFile?.(blob, filename);
+      } else if (destination.file && onFile) {
+        const file = await destination.file.getFile();
+        onFile(file.type === 'video/mp4' ? file : file.slice(0, file.size, 'video/mp4'), filename);
+      }
     },
     async cancel() {
       await output.cancel();

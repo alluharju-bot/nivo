@@ -21,6 +21,12 @@ beforeAll(async () => {
       'utf8',
     ),
   );
+  await db.exec(
+    readFileSync(
+      new URL('../../supabase/migrations/202612080001_render_library.sql', import.meta.url),
+      'utf8',
+    ),
+  );
 }, 30000);
 afterAll(() => db.close());
 async function as(user: string, sql: string) {
@@ -31,6 +37,21 @@ async function as(user: string, sql: string) {
     await db.exec('reset role;');
   }
 }
+it('keeps render catalog and immutable binary parts private to the owner', async () => {
+  const part = `insert into storage.objects values ('nivo-renders','${alice}/${id}/0')`;
+  const row = `insert into public.nivo_renders(id,owner_id,filename,mime,bytes,parts) values ('${id}','${alice}','test.mp4','video/mp4',12,1)`;
+  await expect(as(bob, part)).rejects.toThrow();
+  await expect(as(bob, row)).rejects.toThrow();
+  await as(alice, part);
+  await as(alice, row);
+  expect(
+    (await as(bob, "select * from storage.objects where bucket_id='nivo-renders'")).rows,
+  ).toHaveLength(0);
+  expect((await as(bob, 'select * from public.nivo_renders')).rows).toHaveLength(0);
+  expect((await as(alice, 'select filename from public.nivo_renders')).rows).toEqual([
+    { filename: 'test.mp4' },
+  ]);
+});
 const commit = (owner: string, revision: number, name = 'Project', path = file) =>
   `select * from public.nivo_commit_project('${owner}','${id}',${revision},'${'a'.repeat(64)}','${path}','${name}',1)`;
 it('RLS isolates files and metadata, and all writes use owner-checked compare-and-swap', async () => {

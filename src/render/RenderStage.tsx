@@ -42,6 +42,7 @@ import type { Body } from '../model/project';
 import { CommitCheckbox } from '../ui/CommitCheckbox';
 import { BodyColor } from '../ui/BodyColor';
 import type { ColorPreview } from '../model/colorPreview';
+import { useDownloadRender } from '../cloud/useRenderArchive';
 import { downloadFile, safeFilename } from '../storage/projects';
 import { createRenderScene, materialNames, type RenderSettings } from './scene';
 import { LightingPanel } from './LightingPanel';
@@ -143,6 +144,7 @@ function TextureNumber({
 }
 
 export function RenderStage(props: Props) {
+  const downloadRender = useDownloadRender();
   const { bodies, meshes, settings, selectedIds, busy, compact } = props;
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [target, setTarget] = useState(
@@ -554,7 +556,7 @@ export function RenderStage(props: Props) {
     setError('');
     try {
       const blob = await api.current.exportPNG(width);
-      downloadFile(blob, `${safeFilename(props.name)}.png`, 'image/png');
+      downloadRender(blob, `${safeFilename(props.name)}.png`, 'image/png');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -567,7 +569,7 @@ export function RenderStage(props: Props) {
     setError('');
     try {
       const blob = await api.current.trace.exportPNG();
-      downloadFile(blob, `${safeFilename(props.name)}-render.png`, 'image/png');
+      downloadRender(blob, `${safeFilename(props.name)}-render.png`, 'image/png');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -646,7 +648,7 @@ export function RenderStage(props: Props) {
         },
       );
       abort.signal.throwIfAborted();
-      downloadFile(result.blob, result.filename, result.mime);
+      downloadRender(result.blob, result.filename, result.mime);
       if (mounted.current) {
         setGpuDiagnostics(result.diagnostics);
         setGpuProgress({

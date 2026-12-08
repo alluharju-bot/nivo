@@ -35,6 +35,7 @@ it('plans without mutation and refuses projects belonging to other applications'
   const b = backend();
   const plan = await setupSupabase(ref, b.api);
   expect(plan.pending).toContain('202610130001_nivo_cloud.sql');
+  expect(plan.pending).toContain('202612080001_render_library.sql');
   expect(plan.applied).toBe(false);
   expect(b.api.mock.calls.every(([, method]) => !method || method === 'GET')).toBe(true);
   const other = backend('Nero');
@@ -62,7 +63,7 @@ it('applies migrations once, keeps SMTP and redirect settings and returns only a
     b.api.mock.calls.filter(
       ([path, method]) => path.endsWith('/database/migrations') && method === 'POST',
     ),
-  ).toHaveLength(1);
+  ).toHaveLength(2);
   expect(
     b.api.mock.calls.filter(([path, method]) => path.endsWith('/api-keys') && method === 'POST'),
   ).toHaveLength(1);

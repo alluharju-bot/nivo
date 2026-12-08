@@ -124,6 +124,7 @@ export type LocalBridgeHealth = {
   version?: number;
   capabilities?: string[];
   maxUploadBytes?: number;
+  canFinish?: boolean;
   authRequired?: boolean;
   lanMode?: boolean;
   blenderVersion?: string;
@@ -641,7 +642,7 @@ export function buildLocalBridgeJobSpec(
     bevelMm: settings.bevelMm ?? 0,
     physicalSky: settings.physicalSky ?? false,
     verticalShift: settings.verticalShift ?? false,
-    format,
+    format: testTime === undefined ? format : 'png',
     exposure: renderSettings.exposure ?? 1,
     look: renderSettings.look ?? 'standard',
     lookStrength: renderSettings.lookStrength ?? 0.5,
@@ -807,7 +808,14 @@ async function executeBridgeJob(params: {
   onPreviewCanvas?: (canvas: HTMLCanvasElement, frame: number) => void;
   baseUrl?: string;
   token?: string;
-}): Promise<{ blob: Blob; filename: string; mime: string; diagnostics?: Record<string, unknown> }> {
+  onFinishReady?: (finish: () => Promise<void>) => void;
+}): Promise<{
+  blob: Blob;
+  filename: string;
+  mime: string;
+  framesWritten?: number;
+  diagnostics?: Record<string, unknown>;
+}> {
   const {
     visibleBodies,
     meshes,
@@ -911,7 +919,16 @@ async function executeBridgeJob(params: {
     const err = (await startResp.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error || 'Paikallinen GPU-kiihdytin hylkäsi työn.');
   }
-  const { id } = (await startResp.json()) as { id: string };
+  const { id, canFinish } = (await startResp.json()) as { id: string; canFinish?: boolean };
+  if (canFinish)
+    params.onFinishReady?.(async () => {
+      const response = await fetch(`${baseUrl}/jobs/${id}/finish`, {
+        method: 'POST',
+        headers: bridgeAuthHeaders(token),
+        signal,
+      });
+      if (!response.ok) throw new Error('GPU-työn viimeistelypyyntö epäonnistui.');
+    });
 
   const previewCanvas = document.createElement('canvas');
   let lastPreviewVersion = -1;
@@ -937,6 +954,7 @@ async function executeBridgeJob(params: {
     } catch {}
   };
 
+  let framesWritten: number | undefined;
   let doneDiagnostics: Record<string, unknown> | undefined;
   await new Promise<void>((resolve, reject) => {
     const events = new EventSource(withBridgeToken(`${baseUrl}/jobs/${id}/events`, token));
@@ -962,6 +980,7 @@ async function executeBridgeJob(params: {
           void loadPreview(msg.previewVersion, Math.max(0, (msg.frame ?? 1) - 1));
         }
         if (msg.stage === 'done' && msg.resultReady) {
+          framesWritten = msg.frame;
           doneDiagnostics = msg.diagnostics;
           signal.removeEventListener('abort', onAbort);
           events.close();
@@ -1006,7 +1025,13 @@ async function executeBridgeJob(params: {
     baseUrl,
     signal,
   );
-  return { blob, filename: defaultFilename, mime, diagnostics: doneDiagnostics };
+  const filename =
+    mime === 'video/mp4'
+      ? defaultFilename.replace(/-png\.zip$/, '.mp4')
+      : mime === 'image/png'
+        ? defaultFilename.replace(/(?:-png\.zip|\.mp4)$/, '.png')
+        : defaultFilename;
+  return { blob, filename, mime, framesWritten, diagnostics: doneDiagnostics };
 }
 
 /** Upload scene + animation job to the local GPU bridge, stream live progress/preview, and return final Blob. */
@@ -1024,7 +1049,14 @@ export async function runLocalGpuRender(
   onPreviewCanvas?: (canvas: HTMLCanvasElement, frame: number) => void,
   testTime?: number,
   baseUrl?: string,
-): Promise<{ blob: Blob; filename: string; mime: string; diagnostics?: Record<string, unknown> }> {
+  onFinishReady?: (finish: () => Promise<void>) => void,
+): Promise<{
+  blob: Blob;
+  filename: string;
+  mime: string;
+  framesWritten?: number;
+  diagnostics?: Record<string, unknown>;
+}> {
   const meshesById = new Map(meshes.map((m) => [m.id, m]));
   const visibleBodies = project.bodies.filter(
     (b) => bodyVisible(b, project.groups) && (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
@@ -1071,6 +1103,7 @@ export async function runLocalGpuRender(
     signal,
     onProgress,
     onPreviewCanvas,
+    onFinishReady,
     baseUrl,
   });
 }
@@ -1082,7 +1115,13 @@ export async function runLocalGpuStillRender(
   onProgress: (progress: LocalBridgeProgress) => void,
   onPreviewCanvas?: (canvas: HTMLCanvasElement, frame: number) => void,
   baseUrl?: string,
-): Promise<{ blob: Blob; filename: string; mime: string; diagnostics?: Record<string, unknown> }> {
+): Promise<{
+  blob: Blob;
+  filename: string;
+  mime: string;
+  framesWritten?: number;
+  diagnostics?: Record<string, unknown>;
+}> {
   const meshesById = new Map(options.meshes.map((m) => [m.id, m]));
   const visibleBodies = options.bodies.filter(
     (b) => (meshesById.get(b.id)?.triangles.length ?? 0) > 0,
