@@ -103,8 +103,11 @@ export function AnimationExportPanel({
 }) {
   const [bridge, setBridge] = useState<LocalBridgeHealth>();
   const [engine, setEngine] = useState<AnimationRenderEngine>('trace');
-  const [resolution, setResolution] = useState(1),
-    [fps, setFPS] = useState(30);
+  const [resolution, setResolution] = useState(1);
+  const [fpsInput, setFpsInput] = useState('30');
+  const fps = /^\d*(?:[.,]\d*)?$/.test(fpsInput.trim())
+    ? Number(fpsInput.trim().replace(',', '.'))
+    : NaN;
   const [samples, setSamples] = useState(64),
     [motionSamples, setMotionSamples] = useState(64),
     [denoise, setDenoise] = useState(true);
@@ -240,7 +243,7 @@ export function AnimationExportPanel({
     setGpuDiagnostics(undefined);
     setElapsed(0);
     setFinalizing(false);
-    setTotal(test ? 1 : Math.max(0, Math.ceil((end - start) * fps)));
+    setTotal(0);
     onBusy(true);
     s.pause();
     try {
@@ -658,18 +661,19 @@ export function AnimationExportPanel({
             </select>
           </label>
           <label>
-            Kuvataajuus
-            <select
+            Kuvataajuus · fps
+            <input
               aria-label="Animaation kuvataajuus"
-              value={fps}
-              onChange={(e) => setFPS(Number(e.target.value))}
-            >
-              {[24, 25, 30, 60].map((n) => (
-                <option key={n} value={n}>
-                  {n} fps
-                </option>
+              inputMode="decimal"
+              list="animation-frame-rates"
+              value={fpsInput}
+              onChange={(e) => setFpsInput(e.target.value)}
+            />
+            <datalist id="animation-frame-rates">
+              {[10, 24, 25, 30, 60].map((n) => (
+                <option key={n} value={n} />
               ))}
-            </select>
+            </datalist>
           </label>
           <label>
             Alku · s

@@ -59,6 +59,12 @@ describe('offline camera animation', () => {
     expect(animationRenderPlan({ ...options, start: 9, end: 9.11 }, 23).frames).toBe(4);
   });
   it('accepts all native resolution presets and rejects invalid or unbounded jobs', () => {
+    for (const fps of [0.5, 7, 10, 12.5, 23.976, 144]) {
+      const plan = animationRenderPlan({ ...options, start: 1, end: 11, fps }, 23);
+      expect(plan.frames).toBe(Math.ceil(10 * fps));
+      expect(plan.time(1)).toBeCloseTo(1 + 1 / fps, 9);
+      expect(plan.duration).toBeCloseTo(plan.frames / fps, 9);
+    }
     for (const resolution of animationResolutions)
       expect(animationRenderPlan({ ...options, ...resolution }, 23).frames).toBe(690);
     for (const patch of [
@@ -70,6 +76,10 @@ describe('offline camera animation', () => {
       { end: 24 },
       { start: 23 },
       { fps: 0 },
+      { fps: -1 },
+      { fps: NaN },
+      { fps: Infinity },
+      { fps: 10000, end: 23 },
       { width: 8000 },
       { width: 1921 },
     ])

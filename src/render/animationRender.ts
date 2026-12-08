@@ -146,7 +146,9 @@ export function animationRenderPlan(settings: AnimationRenderSettings, duration:
     height % 2
   )
     throw new Error('Valitse tuettu, parillinen kuvakoko (enintään 4K).');
-  if (![24, 25, 30, 60].includes(fps)) throw new Error('Kuvataajuus on 24, 25, 30 tai 60 fps.');
+  // Blender encodes playback as a rational with a numerator up to 32767 and a base up to 1e6.
+  if (!Number.isFinite(fps) || fps < 0.000001 || fps > 32767)
+    throw new Error('Kuvataajuus ei kelpaa. Anna esimerkiksi 10 tai 12,5 fps.');
   if (
     ![start, end, duration].every(Number.isFinite) ||
     start < 0 ||
@@ -187,7 +189,11 @@ export function animationRenderPlan(settings: AnimationRenderSettings, duration:
     throw new Error('Kiillon suodatusarvon tulee olla 0–1.');
   if (settings.supersample !== undefined && ![1, 1.5, 2].includes(settings.supersample))
     throw new Error('Valitse tuettu PBR-reunanpehmennys (1×, 1,5× tai 2×).');
-  const frames = Math.ceil((end - start) * fps - 1e-8);
+  const frames = Math.max(1, Math.ceil((end - start) * fps - 1e-8));
+  if (frames > 216000)
+    throw new Error(
+      'Valitse enintään 216 000 ruutua. Lyhennä aikaväliä tai pienennä kuvataajuutta.',
+    );
   return { frames, time: (index: number) => start + index / fps, duration: frames / fps };
 }
 

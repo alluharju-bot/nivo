@@ -16,6 +16,7 @@ import sys
 import time
 import traceback
 import zipfile
+from fractions import Fraction
 from pathlib import Path
 
 import bpy
@@ -699,7 +700,9 @@ def configure_cycles(scene, job, backend):
                 continue
 
     if hasattr(scene.render, 'motion_blur_shutter'):
-        scene.render.motion_blur_shutter = float(job.get('motionBlurShutter', 0.4))
+        scene.render.motion_blur_shutter = (
+            float(job.get('motionBlurShutter', 0.4)) * scene.render.fps / float(job.get('fps', 30))
+        )
     if hasattr(scene.render, 'motion_blur_position'):
         try:
             scene.render.motion_blur_position = 'CENTER'
@@ -710,7 +713,6 @@ def configure_cycles(scene, job, backend):
     scene.render.resolution_x = int(job['width'])
     scene.render.resolution_y = int(job['height'])
     scene.render.resolution_percentage = 100
-    scene.render.fps = int(job.get('fps', 30))
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGB'
     scene.render.image_settings.color_depth = '8'
@@ -746,7 +748,10 @@ def encode_mp4_via_blender(job_dir, frame_paths, width, height, fps, out_mp4):
     enc_scene.render.resolution_x = width
     enc_scene.render.resolution_y = height
     enc_scene.render.resolution_percentage = 100
-    enc_scene.render.fps = fps
+    # Blender stores the playback rate as an integer divided by fps_base.
+    rate = Fraction(str(fps)).limit_denominator(min(1000000, int(32767 / fps)))
+    enc_scene.render.fps = rate.numerator
+    enc_scene.render.fps_base = rate.denominator
     enc_scene.frame_start = 1
     enc_scene.frame_end = len(frame_paths)
 
@@ -848,8 +853,15 @@ def run_job(job_dir):
     # Clear default startup cube/light/camera
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
-    fps = int(job.get('fps', 30))
-    scene.render.fps = fps
+    fps = float(job.get('fps', 30))
+    if not math.isfinite(fps) or not 1e-6 <= fps <= 32767:
+        raise ValueError('Virheellinen kuvataajuus.')
+    # Import animation keys on a whole-number timeline and sample in seconds.
+    # Keeping this rate bounded also keeps hour-long clips in Blender's frame range.
+    timeline_fps = max(1, min(60, round(fps)))
+    scene.render.fps = timeline_fps
+    scene.render.fps_base = 1.0
+    half_frame = 0.5 * timeline_fps / fps
 
     emit('NIVO_PROGRESS', {
         'stage': 'preparing',
@@ -951,7 +963,7 @@ def run_job(job_dir):
 
         # Advance GLB object animations to exact timestamp
         t = float(fr['time'])
-        exact_frame = t * fps
+        exact_frame = t * timeline_fps
         whole = int(math.floor(exact_frame))
         sub = exact_frame - whole
 
@@ -1005,8 +1017,8 @@ def run_job(job_dir):
 
             cam_obj.location = p_prev
             cam_obj.rotation_quaternion = q_prev
-            cam_obj.keyframe_insert(data_path='location', frame=exact_frame - 0.5)
-            cam_obj.keyframe_insert(data_path='rotation_quaternion', frame=exact_frame - 0.5)
+            cam_obj.keyframe_insert(data_path='location', frame=exact_frame - half_frame)
+            cam_obj.keyframe_insert(data_path='rotation_quaternion', frame=exact_frame - half_frame)
 
             cam_obj.location = pos
             cam_obj.rotation_quaternion = quat
@@ -1015,8 +1027,8 @@ def run_job(job_dir):
 
             cam_obj.location = p_next
             cam_obj.rotation_quaternion = q_next
-            cam_obj.keyframe_insert(data_path='location', frame=exact_frame + 0.5)
-            cam_obj.keyframe_insert(data_path='rotation_quaternion', frame=exact_frame + 0.5)
+            cam_obj.keyframe_insert(data_path='location', frame=exact_frame + half_frame)
+            cam_obj.keyframe_insert(data_path='rotation_quaternion', frame=exact_frame + half_frame)
             scene.render.use_motion_blur = True
         else:
             # Keep motion blur active when animated objects move even with a stationary camera.

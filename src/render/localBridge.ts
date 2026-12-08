@@ -562,7 +562,7 @@ export function buildLocalBridgeJobSpec(
         if (m) lightMatrices[bid] = Array.from(m.elements);
       }
     }
-    const halfStep = 0.5 / Math.max(1, settings.fps);
+    const halfStep = 0.5 / settings.fps;
     let prevCamera: { position: number[]; target: number[]; focalLength: number } | undefined;
     let nextCamera: { position: number[]; target: number[]; focalLength: number } | undefined;
     if (
