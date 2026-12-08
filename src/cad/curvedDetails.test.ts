@@ -1,7 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import init from 'replicad-opencascadejs';
-import { setOC, draw, type Sketch } from 'replicad';
+import { setOC, draw, measureArea, type Sketch } from 'replicad';
 import { makeBody, makeProfileBody } from '../model/project';
 import { sketchFrame } from '../model/sketch';
 import { createShape, bodyFromShape, meshBody, shapeIsValid } from './kernel';
@@ -83,6 +83,49 @@ for (const [name, create] of Object.entries(bodies)) {
   );
 }
 
+it.each([20, -20])(
+  'chamfers the whole underside of a tilted ellipse extruded %i mm',
+  (distance) => {
+    const frame = sketchFrame([120, 45, 70], [0, 0.6, 0.8]);
+    const body = makeProfileBody({ kind: 'ellipse', radiusX: 24, radiusY: 52 }, frame, distance);
+    const shape = createShape(body);
+    try {
+      const mesh = meshBody(body, shape);
+      const edges = mesh.detailEdges!;
+      const level = (e: (typeof edges)[number]) => e.lines[1] * 0.6 + e.lines[2] * 0.8;
+      const picked = [...edges].sort((a, b) => level(a) - level(b))[0];
+      const rim = edges
+        .filter((e) => (picked.rim === undefined ? e.index === picked.index : e.rim === picked.rim))
+        .map((e) => e.index);
+      expect(rim).toEqual(
+        edges.filter((e) => Math.abs(level(e) - level(picked)) < 1e-5).map((e) => e.index),
+      );
+      expect(rim.length).toBeLessThan(edges.length);
+      const brep = bodyFromShape(body, shape, []);
+      expect(meshBody(brep, shape).detailEdges!.map((e) => e.rim)).toEqual(edges.map((e) => e.rim));
+      const result = detailEdges(body, rim, 'chamfer', 2);
+      expect(result.mesh.sourceDetailEdges!.map((e) => e.rim)).toEqual(edges.map((e) => e.rim));
+      const finished = createShape(result.body);
+      const faces = finished.faces;
+      try {
+        expect(shapeIsValid(finished)).toBe(true);
+        const caps = result.mesh.faces
+          .filter((f) => f.planar)
+          .sort((a, b) => a.center[2] - b.center[2]);
+        expect(caps).toHaveLength(2);
+        const topArea = Math.PI * 24 * 52;
+        expect(measureArea(faces[caps[1].index])).toBeCloseTo(topArea, 3);
+        expect(measureArea(faces[caps[0].index])).toBeLessThan(topArea - 100);
+      } finally {
+        faces.forEach((f) => f.delete());
+        finished.delete();
+      }
+    } finally {
+      shape.delete();
+    }
+  },
+);
+
 it('offers circular rims, but never the seam down the smooth side of a cylinder', () => {
   const body = bodies.cylinder(),
     shape = createShape(body),
@@ -100,12 +143,36 @@ it('offers circular rims, but never the seam down the smooth side of a cylinder'
   }
 });
 
+it('chamfers the lower rim of a full-size oval tabletop', () => {
+  const body = makeProfileBody(
+    { kind: 'ellipse', radiusX: 900, radiusY: 450 },
+    sketchFrame([900, 450, 0]),
+    32,
+  );
+  const shape = createShape(body);
+  try {
+    const mesh = meshBody(body, shape);
+    const rim = mesh.detailEdges!.filter((e) => Math.abs(e.lines[2]) < 1e-5).map((e) => e.index);
+    const result = detailEdges(body, rim, 'chamfer', 8);
+    expect(result.mesh.volume).toBeLessThan(mesh.volume);
+    expect(result.body.edgeTreatment?.indices).toEqual(rim);
+  } finally {
+    shape.delete();
+  }
+});
+
 it('does not offer the tangent joins between a capsule’s flat and semicircular sides', () => {
   const body = capsule(),
     shape = createShape(body);
   try {
     const edges = meshBody(body, shape).detailEdges!;
     expect(edges).toHaveLength(8);
+    for (const z of [0, 20]) {
+      const cap = edges.filter((e) => Math.abs(e.lines[2] - z) < 1e-6);
+      expect(cap).toHaveLength(4);
+      expect(cap[0].rim).toBeDefined();
+      expect(edges.filter((e) => e.rim === cap[0].rim)).toEqual(cap);
+    }
     expect(
       edges.every((e) =>
         [0, 20].some((z) => e.lines.every((v, i) => i % 3 !== 2 || Math.abs(v - z) < 1e-6)),

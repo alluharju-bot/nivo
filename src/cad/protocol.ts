@@ -46,6 +46,12 @@ export interface BoundaryTarget extends FaceBoundary {
   bodyId: string;
 }
 
+export interface DetailEdge {
+  index: number;
+  lines: number[];
+  /** Shared by the tangent spans of a closed planar rim. */
+  rim?: number;
+}
 export interface BodyMesh {
   id: string;
   vertices: number[];
@@ -61,8 +67,8 @@ export interface BodyMesh {
   curveEdges?: CadEdge[];
   curveStations?: boolean;
   boundaries: FaceBoundary[];
-  sourceDetailEdges?: { index: number; lines: number[] }[];
-  detailEdges?: { index: number; lines: number[] }[];
+  sourceDetailEdges?: DetailEdge[];
+  detailEdges?: DetailEdge[];
 }
 export interface EdgeDetailTarget {
   bodyId: string;

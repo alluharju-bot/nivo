@@ -34,6 +34,7 @@ import {
   type ScreenBounds,
 } from './boxSelection';
 import { isPointDimension, uid, axisIndex, type PointDimension } from '../model/project';
+import { chamferSelection } from '../model/edgeSelections';
 import { anchorBodyId, pointDimensionGeometry } from '../model/dimensions';
 import { offsetDirection } from '../model/faceBoundary';
 import { dragSize, type SizeDrag } from '../model/sizeDrag';
@@ -409,7 +410,7 @@ export function installInteractions({
   };
   let detailSession:
     | (SizeDrag & {
-        edge: { bodyId: string; index: number; point: Vec3 };
+        edge: { bodyId: string; index: number; indices: number[]; point: Vec3 };
         pointerId: number;
         started: boolean;
       })
@@ -1439,7 +1440,7 @@ export function installInteractions({
     candidates.sort((a, b) =>
       Math.abs(a.distance - b.distance) < 0.25 ? a.depth - b.depth : a.distance - b.distance,
     );
-    return candidates.find(({ point }) => {
+    const hitEdge = candidates.find(({ point }) => {
       const p = new THREE.Vector3(...point),
         projected = p.clone().project(camera());
       const ray = new THREE.Raycaster();
@@ -1449,8 +1450,15 @@ export function installInteractions({
       );
       return !hit || hit.distance >= ray.ray.origin.distanceTo(p) - worldPerPixel(point) * 0.5;
     });
+    if (!hitEdge) return;
+    const mesh = props.meshes.find((m) => m.id === hitEdge.bodyId)!;
+    const indices =
+      props.detailOperation === 'chamfer'
+        ? chamferSelection(detailEdgesFor(mesh), [hitEdge.index])
+        : [hitEdge.index];
+    return { ...hitEdge, indices };
   };
-  const highlightDetail = (hover?: { bodyId: string; index: number }) => {
+  const highlightDetail = (hover?: { bodyId: string; index: number; indices: number[] }) => {
     const target = current().detailTarget;
     const selected = target ? [target, ...(target.others ?? [])] : [];
     canvas.dataset.detailSelection = JSON.stringify(
@@ -1462,7 +1470,10 @@ export function installInteractions({
         (id: string, index: number) =>
           selected.some((t) => t.bodyId === id && t.indices.includes(index)),
       ],
-      [detailHover, (id: string, index: number) => id === hover?.bodyId && hover.index === index],
+      [
+        detailHover,
+        (id: string, index: number) => id === hover?.bodyId && hover.indices.includes(index),
+      ],
     ] as const) {
       const positions = current().meshes.flatMap((m) =>
         detailEdgesFor(m)
@@ -1495,7 +1506,7 @@ export function installInteractions({
     const starting = !active.started;
     if (starting) {
       active.started = true;
-      current().onDetailEdge(active.edge.bodyId, active.edge.index, true);
+      current().onDetailEdge(active.edge.bodyId, active.edge.indices, true);
     }
     canvas.dataset.detailDragging = active.edge.bodyId;
     current().onGesture({ type: 'detail', size });
@@ -4566,7 +4577,9 @@ export function installInteractions({
       const edge = detailEdgeAt(event);
       highlightDetail(edge);
       props.onSnap(
-        edge ? 'Reuna · vedä kokoa tai napsauta valintaan.' : 'Valitse kappaleen reuna.',
+        edge
+          ? `${edge.indices.length > 1 ? 'Koko kehä' : 'Reuna'} · vedä kokoa tai napsauta valintaan.`
+          : 'Valitse kappaleen reuna.',
       );
       return;
     }
@@ -5089,11 +5102,11 @@ export function installInteractions({
           current().onAccept(false, event.pointerType);
         } else if (!moved) {
           const edge = detailEdgeAt(event);
-          if (edge) props.onDetailEdge(edge.bodyId, edge.index);
+          if (edge) props.onDetailEdge(edge.bodyId, edge.indices);
           else {
             const hit = faceAt(event);
             if (hit && props.bodies.find((b) => b.id === hit.target.bodyId)?.edgeTreatment)
-              props.onDetailEdge(hit.target.bodyId, -1);
+              props.onDetailEdge(hit.target.bodyId, []);
           }
         }
         detailSession = undefined;

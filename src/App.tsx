@@ -47,7 +47,7 @@ import {
   updateThumbnail,
   type LocalSession,
 } from './storage/projects';
-import { edgeDetailRequests } from './model/edgeSelections';
+import { chamferSelection, edgeDetailRequests } from './model/edgeSelections';
 import { setCuttingSettings } from './model/quantities';
 import {
   scaleFactor,
@@ -8580,7 +8580,7 @@ export default function App() {
                 else lockRef.current.delete('offset');
                 setLocked(new Set(lockRef.current));
               }}
-              onDetailEdge={(id, index, dragging = false) => {
+              onDetailEdge={(id, picked, dragging = false) => {
                 if (editingBodyId && id !== editingBodyId) {
                   explainEditContext();
                   return;
@@ -8600,7 +8600,7 @@ export default function App() {
                   setLocked(new Set(lockRef.current));
                 }
                 editor.setError('');
-                if (index < 0) return; // An empty face click must not replace a prepared edge selection.
+                if (!picked.length) return; // An empty face click must not replace a prepared edge selection.
                 setDetailTarget((old) => {
                   const targets = old
                     ? [old, ...(old.others ?? [])].map(({ others: _others, ...t }) => t)
@@ -8610,11 +8610,11 @@ export default function App() {
                   const next = {
                     bodyId: id,
                     editing: previous?.editing,
-                    indices: indices.includes(index)
+                    indices: picked.every((i) => indices.includes(i))
                       ? dragging
                         ? indices
-                        : indices.filter((i) => i !== index)
-                      : [...indices, index],
+                        : indices.filter((i) => !picked.includes(i))
+                      : [...new Set([...indices, ...picked])],
                   };
                   return {
                     ...next,
@@ -10191,7 +10191,21 @@ export default function App() {
                     detailCorners?.halfWidth ? () => selectProfileCorners(true) : undefined
                   }
                   operation={detailOperation}
-                  onOperation={setDetailOperation}
+                  onOperation={(operation) => {
+                    setDetailOperation(operation);
+                    if (operation !== 'chamfer' || !detailTarget) return;
+                    const expand = (target: EdgeDetailTarget) => {
+                      const mesh = editor.meshes.find((m) => m.id === target.bodyId);
+                      const edges = target.editing ? mesh?.sourceDetailEdges : mesh?.detailEdges;
+                      return edges
+                        ? { ...target, indices: chamferSelection(edges, target.indices) }
+                        : target;
+                    };
+                    setDetailTarget({
+                      ...expand(detailTarget),
+                      others: detailTarget.others?.map(expand),
+                    });
+                  }}
                   count={detailSelections.reduce((n, t) => n + t.indices.length, 0)}
                   bodyName={
                     detailSelections.filter((t) => t.indices.length).length > 1

@@ -324,7 +324,10 @@ export function meshBody(
   const seen = new Set<string>();
   const boxCorners = corners(body);
   const edges = shapeEdges(shape);
-  const detailIndices = featureIsSolid(body.feature) ? detailEdgeIndices(shape, edges) : undefined;
+  const rims = new Map<number, number>();
+  const detailIndices = featureIsSolid(body.feature)
+    ? detailEdgeIndices(shape, edges, rims)
+    : undefined;
   const anchor = (point: Vec3) => {
     const local = sub(point, body.origin);
     return {
@@ -347,7 +350,8 @@ export function meshBody(
           edge.geomType === 'LINE' ? lines : edge.meshEdges({ tolerance: 0.15 }).lines;
         for (const value of display) displayEdges.push(value);
       }
-      if (!detailIndices || detailIndices.has(index)) detailEdges.push({ index, lines });
+      if (!detailIndices || detailIndices.has(index))
+        detailEdges.push({ index, lines, rim: rims.get(index) });
       const a = edge.startPoint,
         b = edge.endPoint;
       const start = a.toTuple(),
@@ -474,12 +478,14 @@ export function meshBody(
           const source = detailSourceShape(body),
             edges = shapeEdges(source);
           try {
-            const indices = detailEdgeIndices(source, edges);
+            const sourceRims = new Map<number, number>();
+            const indices = detailEdgeIndices(source, edges, sourceRims);
             return edges.flatMap((edge, index) =>
               indices.has(index)
                 ? [
                     {
                       index,
+                      rim: sourceRims.get(index),
                       lines: edge.meshEdges({ tolerance: 0.15 }).lines,
                     },
                   ]

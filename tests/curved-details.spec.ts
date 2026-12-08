@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { makeBody, makeProfileBody } from '../src/model/project';
 import { sketchFrame } from '../src/model/sketch';
-import { ready, view, save, revealBrowser } from './helpers';
+import { ready, view, save, revealBrowser, headerAction } from './helpers';
 
 for (const operation of ['fillet', 'chamfer']) {
   test(`a new ${operation} can target the curved rim of an already semicircular part and undo restores it`, async ({
@@ -34,12 +34,18 @@ for (const operation of ['fillet', 'chamfer']) {
     );
     await page.mouse.click(p.x, p.y);
     await expect(page.getByTestId('viewport')).toHaveAttribute('data-detail-preview', part.id);
+    if (operation === 'chamfer') {
+      const selected = JSON.parse(
+        (await page.getByTestId('viewport').getAttribute('data-detail-selection'))!,
+      );
+      expect(selected[0].indices.length).toBeGreaterThanOrEqual(4);
+    }
     await page.getByRole('button', { name: 'Hyväksy reunakäsittely', exact: true }).click();
     await expect(page.getByTestId('dynamic-input')).toHaveCount(0);
     const finished = (await save(page)).bodies[0];
     expect(finished.edgeTreatment).toMatchObject({ operation, size: 1, source: rounded.feature });
     expect(finished.feature).not.toEqual(rounded.feature);
-    await page.getByRole('button', { name: 'Peru', exact: true }).click();
+    await headerAction(page, 'Peru');
     expect((await save(page)).bodies[0].feature).toEqual(rounded.feature);
     expect((await save(page)).bodies[0]).toEqual(rounded);
   });

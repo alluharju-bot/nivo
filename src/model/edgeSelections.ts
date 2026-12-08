@@ -1,6 +1,18 @@
 import { Quaternion, Vector3 } from 'three';
 import type { Body } from './project';
-import type { BodyMesh, EdgeDetailTarget } from '../cad/protocol';
+import type { BodyMesh, DetailEdge, EdgeDetailTarget } from '../cad/protocol';
+
+export function chamferSelection(edges: DetailEdge[], picked: number[]) {
+  const selected = new Set(picked);
+  const rims = new Set(
+    edges.filter((e) => selected.has(e.index) && e.rim !== undefined).map((e) => e.rim),
+  );
+  if (!rims.size) return picked;
+  for (const edge of edges) {
+    if (rims.has(edge.rim)) selected.add(edge.index);
+  }
+  return [...selected];
+}
 
 /** Linked copies edit one definition. Map selected edges into that definition
  * instead of independently replacing several instances with conflicting shapes. */

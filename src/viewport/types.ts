@@ -157,7 +157,7 @@ export interface ViewportProps {
   detailSizeLocked: boolean;
   detailOperation: 'fillet' | 'chamfer';
   detailPreviewSize?: number;
-  onDetailEdge: (bodyId: string, index: number, dragging?: boolean) => void;
+  onDetailEdge: (bodyId: string, indices: number[], dragging?: boolean) => void;
   onDetailDragCancel: () => void;
   onRemoveBoundary: (target: BoundaryTarget) => void;
   onRemoveWire: (id: string) => void;
