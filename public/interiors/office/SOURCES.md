@@ -21,6 +21,7 @@ Mallien ja tekstuurien lisenssi on [Creative Commons CC0 1.0](https://creativeco
 | HAVEN-vierassohva | [Innerscene](https://www.innerscene.com/tools/library/3d-parts/haven-224-oatmeal-two-seat-sofa-40262c27). |
 | Quarry Pair -sohvapöytä | [Innerscene](https://www.innerscene.com/tools/library/3d-parts/quarry-pair-travertine-block-coffee-table-d91ed8aa). |
 | Pystynaulakko | [Innerscene](https://www.innerscene.com/tools/library/3d-parts/freestanding-coat-stand-4cc06aed). |
+| Branch-jalkanaulakko | [Innerscene, Branch Coat – Entry Organizer](https://www.innerscene.com/tools/library/3d-parts/branch-coat-entry-organizer-0a103daf). |
 | Espressokone | [Innerscene](https://www.innerscene.com/tools/library/3d-parts/home-single-boiler-espresso-machine-b914a869). |
 | Kannettava tietokone | [Innerscene](https://www.innerscene.com/tools/library/3d-parts/laptop-15-6-inch-open-c70532c1). |
 | Langaton näppäimistö | [Innerscene](https://www.innerscene.com/tools/library/3d-parts/slim-wireless-keyboard-office-technology-9a1a6f7b). |
