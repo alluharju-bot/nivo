@@ -38,6 +38,8 @@ const IDENTITY_MATRIX = new THREE.Matrix4();
 
 function canBatchUnique(part: BatchPart): boolean {
   const geom = part.mesh.geometry;
+  // Keep a dense unique surface independently cullable and switchable during navigation.
+  if (geom.userData.navigationIndices) return false;
   const pos = geom.getAttribute('position');
   const norm = geom.getAttribute('normal');
   const uv = geom.getAttribute('uv');

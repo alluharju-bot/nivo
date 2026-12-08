@@ -60,7 +60,7 @@ export function meshBody(body: Body): BodyMesh {
   const v = (i: number) => vertices.slice(i * 3, i * 3 + 3) as Vec3;
   // Compact feature points: visible crease endpoints, capped for large imported assets.
   const byPoint = new Map<string, number>();
-  for (let i = 0; i < vertices.length / 3; i++)
+  for (let i = 0; lines.length && i < vertices.length / 3; i++)
     byPoint.set(
       v(i)
         .map((n) => n.toFixed(4))

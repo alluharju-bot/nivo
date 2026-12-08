@@ -63,9 +63,13 @@ export function useWorkspaceViews(
   const box = useMemo(() => bounds(bodies), [bodies]);
   const center = box.min.map((n, i) => (n + box.max[i]) / 2) as Vec3;
   const extent = Math.max(100, ...box.max.map((n, i) => n - box.min[i]));
+  const sectionActive = !!section;
   const geometryKey = useMemo(
-    () => JSON.stringify(bodies.map((b) => [b.id, b.feature, b.origin, b.purpose])),
-    [bodies],
+    () =>
+      sectionActive
+        ? JSON.stringify(bodies.map((b) => [b.id, b.feature, b.origin, b.purpose]))
+        : '',
+    [bodies, sectionActive],
   );
   const key = section ? JSON.stringify([section.frame, section.flipped, geometryKey]) : '';
   useEffect(() => {

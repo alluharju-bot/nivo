@@ -1,9 +1,52 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { CadClient } from './client';
+import { meshBody } from '../exchange/mesh';
 import { makeBody } from '../model/project';
 import type { CadReply, CadRequest } from './protocol';
 
 afterEach(() => vi.unstubAllGlobals());
+it('reuses one native template across independently loaded copies and rebuilds only edited geometry', async () => {
+  const built: number[] = [];
+  class TestWorker {
+    onmessage?: (event: { data: CadReply }) => void;
+    terminate() {}
+    postMessage(request: CadRequest & { id: number }) {
+      const reply: CadReply = { id: request.id };
+      if (request.type === 'mesh-templates') {
+        built.push(request.bodies.length);
+        reply.result = request.bodies.map(meshBody);
+      } else if (request.type === 'sync') reply.meshDelta = [];
+      queueMicrotask(() => this.onmessage?.({ data: reply }));
+    }
+  }
+  vi.stubGlobal('Worker', TestWorker);
+  const client = new CadClient();
+  const a = {
+    ...makeBody(),
+    feature: {
+      type: 'mesh' as const,
+      width: 10,
+      depth: 10,
+      height: 0,
+      vertices: [0, 0, 0, 10, 0, 0, 0, 10, 0],
+      triangles: [0, 1, 2],
+      solid: false,
+    },
+  };
+  const b = { ...structuredClone(a), id: 'copy', origin: [20, 0, 0] as [number, number, number] };
+  const [first, copy] = await client.build([a, b]);
+  expect(copy.vertices[0]).toBe(20);
+  expect(copy.verticesCAD[0].anchor.bodyId).toBe(b.id);
+  expect(copy.triangles).toBe(first.triangles);
+  await client.releaseProjectHistory();
+  const moved = { ...b, origin: [30, 0, 0] as [number, number, number] };
+  expect((await client.build([a, moved]))[1].vertices[0]).toBe(30);
+  expect(built).toEqual([1]);
+  const edited = { ...moved, feature: { ...moved.feature, triangles: [2, 1, 0] } };
+  expect((await client.build([a, edited]))[1].triangles).toEqual([2, 1, 0]);
+  expect(built).toEqual([1, 1]);
+  client.cancel();
+});
 it('accepts the latest exact edge preview once, shares pending work and retries failures/cancellation', async () => {
   const requests: (CadRequest & { id: number })[] = [];
   let worker: TestWorker;

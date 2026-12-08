@@ -25,6 +25,37 @@ function box() {
     },
   });
 }
+it('validates every packed coordinate and index and detaches parsed arrays from input', () => {
+  const body = box();
+  if (body.feature.type !== 'mesh') throw new Error('Expected mesh');
+  const feature = body.feature;
+  for (const [field, values] of Object.entries({
+    vertices: [NaN, Infinity, -100001, '0', undefined],
+    triangles: [0.5, -1, Number.MAX_SAFE_INTEGER + 1],
+    normals: [Infinity],
+    uv: [NaN],
+    patches: [-1],
+  })) {
+    for (const invalid of values) {
+      const data =
+        field === 'vertices'
+          ? [...feature.vertices]
+          : field === 'triangles'
+            ? [...feature.triangles]
+            : [0];
+      expect(
+        bodySchema.safeParse({
+          ...body,
+          feature: { ...feature, [field]: [...data.slice(0, -1), invalid] },
+        }).success,
+      ).toBe(false);
+    }
+  }
+  const parsed = bodySchema.parse(body);
+  if (parsed.feature.type !== 'mesh') throw new Error('Expected mesh');
+  expect(parsed.feature.triangles).not.toBe(feature.triangles);
+  expect(parsed.feature.vertices).not.toBe(feature.vertices);
+});
 it('retains imported mesh coordinates, snaps and validity through rotation, scale and serialization', () => {
   const body = box(),
     geometry = meshBody(body);

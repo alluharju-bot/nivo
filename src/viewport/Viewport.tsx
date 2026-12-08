@@ -61,6 +61,7 @@ import { rotatePoint } from '../model/transforms';
 import { dot, unit } from '../model/geometry';
 import { createWorkspaceGrid } from './workspaceGrid';
 import { createNavigationGlass } from './navigationGlass';
+import { createNavigationGeometry } from './navigationGeometry';
 import { createBodyBatches, type ModelMaterial } from './bodyBatches';
 import { BodySpatialIndex, intersectModel } from './spatialIndex';
 import { createModelDimensions } from './modelDimensions';
@@ -193,8 +194,10 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       });
   };
   const navigationGlass = createNavigationGlass(scene, render);
+  const navigationGeometry = createNavigationGeometry(render);
   const cameraChanged = () => {
     navigationGlass.cameraChanged();
+    navigationGeometry.cameraChanged();
     render();
   };
   const locateHighlight = createLocateHighlight(scene, renderer.domElement, render);
@@ -280,7 +283,8 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
         }
       }
     navigationGlass.prepareFrame();
-    renderer.render(scene, camera);
+    if (renderer.shadowMap.needsUpdate) renderer.render(scene, camera);
+    else navigationGeometry.render(() => renderer.render(scene, camera));
     pointHandles.update();
     hidden.forEach(({ object, visible }) => {
       object.visible = visible;
@@ -568,6 +572,16 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
     }
   };
   const jsonKeyCache = new WeakMap<object, string>();
+  const nativeShapeIds = new WeakMap<number[], number>();
+  let nextShapeId = 0;
+  const nativeShapeKey = (data: BodyMesh) => {
+    let id = nativeShapeIds.get(data.triangles);
+    if (id === undefined) {
+      id = ++nextShapeId;
+      nativeShapeIds.set(data.triangles, id);
+    }
+    return 'mesh:' + id;
+  };
   const cachedKey = (value: unknown): string => {
     if (value === null || value === undefined) return '';
     if (typeof value !== 'object') return String(value);
@@ -690,7 +704,7 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       const keepGeometry = old?.data === data && old.uv === uv;
       const shape = keepGeometry
         ? old.shape
-        : `${cachedKey(body.feature)}|${cachedKey(body.textureFrame)}`;
+        : `${body.feature.type === 'mesh' ? nativeShapeKey(data) : cachedKey(body.feature)}|${uv}`;
       const geometry = keepGeometry ? old.mesh.geometry : new THREE.BufferGeometry();
       const edges = keepGeometry ? old.outline.geometry : new THREE.BufferGeometry();
       if (old) removeNode(old, keepGeometry);
@@ -699,7 +713,10 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
         geometry.setAttribute('position', new THREE.Float32BufferAttribute(data.vertices, 3));
         geometry.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
         geometry.setIndex(data.triangles);
+        const sourceIndex = geometry.index;
         materialUV(geometry, body, data.faces);
+        if (data.navigationIndices && sourceIndex === geometry.index)
+          geometry.userData.navigationIndices = data.navigationIndices;
         edges.setAttribute('position', new THREE.Float32BufferAttribute(data.edges, 3));
       }
       geometry.clearGroups();
@@ -948,6 +965,15 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       ),
     );
     renderer.domElement.dataset.mergedBatches = String(bodyBatches.stats().mergedBatches);
+    navigationGeometry.sync(
+      props.meshes.reduce((sum, mesh) => sum + mesh.triangles.length / 3, 0),
+      [
+        ...Array.from(bodyNodes.values(), (node) => node.mesh),
+        ...bodyBatches.group.children.filter(
+          (o): o is THREE.InstancedMesh => o instanceof THREE.InstancedMesh,
+        ),
+      ],
+    );
     motionPreview.sync();
     animationPreview.sync();
     // Picker preview is explicit and may show an occluded part. Reuse model edge
@@ -1986,6 +2012,7 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       await materialLibrary.ready();
       if (disposed) throw new Error('Mallinnusnäkymä on suljettu.');
       navigationGlass.finish();
+      navigationGeometry.finish();
       const pixelRatio = renderer.getPixelRatio();
       const size = renderer.getSize(new THREE.Vector2());
       const gl = renderer.getContext();
@@ -2115,6 +2142,7 @@ function makeScene(container: HTMLDivElement, current: () => Props): SceneApi {
       disposed = true;
       pointHandles.dispose();
       navigationGlass.finish();
+      navigationGeometry.finish();
       motionPreview.dispose();
       animationPreview.dispose();
       cameraRoute.dispose();

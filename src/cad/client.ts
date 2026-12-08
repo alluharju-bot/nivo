@@ -12,9 +12,9 @@ import type {
   EdgeDetailResult,
 } from './protocol';
 import type { Body, FaceRef, Vec3 } from '../model/project';
-import { bodyMeshKey } from './meshKey';
+import { bodyGeometryKey, bodyMeshKey } from './meshKey';
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { around, meshBody as importedMeshBody, transformMesh } from '../exchange/mesh';
+import { around, transformMesh } from '../exchange/mesh';
 import { translateMesh } from './translateMesh';
 import { mirrorMatrix, requireMovable, type MirrorAxis } from '../model/transforms';
 
@@ -45,7 +45,7 @@ export class CadClient {
   private generation = 0;
   private meshKeys = new Map<string, string>();
   private meshes = new Map<string, BodyMesh>();
-  private nativeTemplates = new WeakMap<Body['feature'], BodyMesh>();
+  private nativeTemplates = new Map<string, BodyMesh>();
   private worker?: Worker;
   private counter = 0;
   private detailPreview?: { body: Body; key: string; result: Promise<EdgeDetailResult> };
@@ -101,20 +101,40 @@ export class CadClient {
     const order = bodies.map((body) => body.id);
     const removed = [...this.meshKeys.keys()].some((id) => !keys.has(id));
     if (updates.length || removed) {
+      // Reopened copies have distinct feature objects but identical local geometry.
+      const activeTemplates = new Map<string, BodyMesh>();
+      const missing = new Map<string, Body>();
+      for (const body of bodies) {
+        if (body.feature.type !== 'mesh') continue;
+        const key = bodyGeometryKey(body);
+        const template = this.nativeTemplates.get(key);
+        if (template) activeTemplates.set(key, template);
+        else if (!missing.has(key)) missing.set(key, body);
+      }
+      if (missing.size) {
+        const sources = [...missing.values()];
+        const templates = await this.request<BodyMesh[]>(
+          {
+            type: 'mesh-templates',
+            bodies: sources.map((body) => ({ ...body, origin: [0, 0, 0] })),
+          },
+          120_000,
+        );
+        sources.forEach((body, i) => activeTemplates.set(bodyGeometryKey(body), templates[i]));
+      }
       const delta = await this.request<BodyMesh[]>({
         type: 'sync',
         updates: updates.filter((b) => b.feature.type !== 'mesh'),
         order: bodies.filter((b) => b.feature.type !== 'mesh').map((b) => b.id),
       });
       for (const mesh of delta) this.meshes.set(mesh.id, mesh);
-      for (const body of updates.filter((b) => b.feature.type === 'mesh')) {
-        let template = this.nativeTemplates.get(body.feature);
-        if (!template) {
-          template = importedMeshBody({ ...body, origin: [0, 0, 0] });
-          this.nativeTemplates.set(body.feature, template);
+      for (const body of updates) {
+        if (body.feature.type === 'mesh') {
+          const template = activeTemplates.get(bodyGeometryKey(body))!;
+          this.meshes.set(body.id, translateMesh(template, body.id, body.origin));
         }
-        this.meshes.set(body.id, translateMesh(template, body.id, body.origin));
       }
+      this.nativeTemplates = activeTemplates;
       for (const id of this.meshes.keys()) if (!keys.has(id)) this.meshes.delete(id);
       this.meshKeys = keys;
     }
@@ -171,7 +191,6 @@ export class CadClient {
   }
   async releaseProjectHistory() {
     this.detailPreview = undefined;
-    this.nativeTemplates = new WeakMap();
     if (this.worker) await this.request<void>({ type: 'release-history' });
   }
   printMeshes(bodies: Body[], tolerance: number) {
@@ -377,6 +396,7 @@ export class CadClient {
     this.worker?.terminate();
     this.worker = undefined;
     this.meshKeys.clear();
+    this.nativeTemplates.clear();
     this.meshes.clear();
     this.detailPreview = undefined;
     for (const job of this.pending.values()) {

@@ -57,6 +57,8 @@ export interface BodyMesh {
   vertices: number[];
   normals: number[];
   triangles: number[];
+  /** Optional display indices for camera motion. All modeling uses triangles. */
+  navigationIndices?: Uint32Array;
   edges: number[];
   faces: CadFace[];
   volume: number;
@@ -100,6 +102,7 @@ export interface SectionResult {
 import type { DrawingView } from '../model/drawingViews';
 export type { DrawingView } from '../model/drawingViews';
 export type CadRequest =
+  | { type: 'mesh-templates'; bodies: Body[] }
   | { type: 'prepare-geometry'; body: Body }
   | { type: 'surface-mesh'; body: Body; tolerance: number; angle: number }
   | {

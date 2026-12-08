@@ -74,17 +74,39 @@ const polygonFeature = z
     }
   });
 const extent = z.number().finite().min(0).max(100_000);
+// Validate packed numeric mesh data without creating a schema parse context per
+// coordinate. As with z.array(), successful parses own a fresh array.
+function meshNumbers(min: number, max: number, valid: (n: number) => boolean) {
+  return z.unknown().transform((value, ctx): number[] => {
+    if (!Array.isArray(value) || value.length < min || value.length > max) {
+      ctx.addIssue({ code: 'custom', message: 'Kolmiomallin taulukon koko on virheellinen.' });
+      return z.NEVER;
+    }
+    for (let i = 0; i < value.length; i++) {
+      if (typeof value[i] !== 'number' || !valid(value[i])) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [i],
+          message: 'Kolmiomallin lukuarvo on virheellinen.',
+        });
+        return z.NEVER;
+      }
+    }
+    return value.slice();
+  });
+}
+const meshIndex = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const meshFeature = z
   .object({
     type: z.literal('mesh'),
     width: extent,
     depth: extent,
     height: extent,
-    vertices: z.array(coordinate).min(9).max(3_000_000),
-    triangles: z.array(z.number().int().min(0)).min(3).max(1_500_000),
-    normals: z.array(z.number().finite()).max(3_000_000).optional(),
-    uv: z.array(z.number().finite()).max(2_000_000).optional(),
-    patches: z.array(z.number().int().min(0)).max(500_000).optional(),
+    vertices: meshNumbers(9, 3_000_000, (n) => n >= -100_000 && n <= 100_000),
+    triangles: meshNumbers(3, 1_500_000, meshIndex),
+    normals: meshNumbers(0, 3_000_000, Number.isFinite).optional(),
+    uv: meshNumbers(0, 2_000_000, Number.isFinite).optional(),
+    patches: meshNumbers(0, 500_000, meshIndex).optional(),
     groups: z
       .array(z.object({ start: z.number().int().min(0), count: z.number().int().min(3) }))
       .max(1000)

@@ -14,10 +14,17 @@ export class HistoryMemory {
       const count = this.objects.get(value) ?? 0;
       this.objects.set(value, count + 1);
       if (count) return;
+      if (Array.isArray(value)) {
+        this.bytes += 32 + value.length * 16;
+        // Mesh arrays can contain millions of numbers. Enumerating key/value
+        // pairs for them would allocate a temporary array per coordinate.
+        for (const child of value) if (typeof child !== 'number') this.retain(child);
+        return;
+      }
       const entries = Object.entries(value);
       this.bytes += 32 + entries.length * 16;
       for (const [key, child] of entries) {
-        if (!Array.isArray(value)) this.retain(key);
+        this.retain(key);
         this.retain(child);
       }
     }
@@ -38,10 +45,15 @@ export class HistoryMemory {
         return;
       }
       this.objects.delete(value);
+      if (Array.isArray(value)) {
+        this.bytes -= 32 + value.length * 16;
+        for (const child of value) if (typeof child !== 'number') this.release(child);
+        return;
+      }
       const entries = Object.entries(value);
       this.bytes -= 32 + entries.length * 16;
       for (const [key, child] of entries) {
-        if (!Array.isArray(value)) this.release(key);
+        this.release(key);
         this.release(child);
       }
     }

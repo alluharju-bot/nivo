@@ -10,6 +10,8 @@ import { surfaceLevels } from './surfaceLevels';
 import { fillPenRegions } from './penRegions';
 import { penPath, splitWithPath, cutOpening, divideSurfaces, faceProfile } from './paths';
 import { CadBuildCache } from './buildCache';
+import { meshBody as importedMeshBody } from '../exchange/mesh';
+import { withNavigationIndices } from './navigationIndices';
 import { sectionBodies } from './sections';
 import initOpenCascade from 'replicad-opencascadejs';
 import wasmUrl from 'replicad-opencascadejs/wasm?url';
@@ -50,7 +52,12 @@ self.onmessage = (event: MessageEvent<CadRequest & { id: number }>) => {
     try {
       await initialized;
       if (request.type === 'probe') reply.result = runProbe();
-      else if (request.type === 'change-dimension')
+      else if (request.type === 'mesh-templates') {
+        const templates: BodyMesh[] = [];
+        for (const body of request.bodies)
+          templates.push(await withNavigationIndices(importedMeshBody(body)));
+        reply.result = templates;
+      } else if (request.type === 'change-dimension')
         reply.result = changeDimension(request.body, request.key, request.value);
       else if (request.type === 'prepare-geometry') reply.result = prepareGeometry(request.body);
       else if (request.type === 'surface-mesh')
@@ -81,6 +88,8 @@ self.onmessage = (event: MessageEvent<CadRequest & { id: number }>) => {
         reply.meshDelta = entries
           .filter((entry) => sentMeshes.get(entry.mesh.id) !== entry.mesh)
           .map((entry) => entry.mesh);
+        for (let i = 0; i < reply.meshDelta.length; i++)
+          reply.meshDelta[i] = await withNavigationIndices(reply.meshDelta[i]);
         syncedBodies = new Map(ordered.map((body) => [body.id, body]));
         sentMeshes = new Map(entries.map((entry) => [entry.mesh.id, entry.mesh]));
       } else if (request.type === 'align')
